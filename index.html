@@ -8,43 +8,41 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#0b0d10">
 <title>Spatial camera map</title>
-<meta name="claude:search" content="A live 3D spatial map built from a tablet camera: edges and colours seen by the camera become a thin-line point cloud in a dark virtual space, new floor cells appear as the camera turns or walks, and detected or moving objects show as wireframe boxes with vectors. The camera's own place is a small red sphere labelled Current Position. Similar to a SLAM or AR scene-mapping viewer, with demo and video-file modes.">
+<meta name="claude:search" content="A live 3D spatial map from a tablet camera, built like a self-driving car's perception: visual-inertial odometry places the camera (a small red sphere labelled Current Position), triangulated points and thin lines map the room, new floor cells appear as space is observed, and detected objects appear as cut-out 3D shapes that fade after leaving view. Includes a simulator that checks position, depth and fade timing against ground truth.">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <canvas id="gl"></canvas>
-<div id="labels"><div id="cur"><b>Current Position</b><span id="curxyz">0.00, 1.40, 0.00</span></div></div>
+<div id="labels"><div id="cur"><b>Current Position</b><span id="curxyz">0.00, 0.00, 0.00</span></div></div>
 
 <header id="hud">
   <h1>카메라 공간 맵</h1>
   <dl>
     <dt>입력</dt><dd id="stSrc">대기</dd>
-    <dt>자세</dt><dd id="stPose">—</dd>
+    <dt>위치 추정</dt><dd id="stPose">—</dd>
     <dt>객체 인식</dt><dd id="stDet">—</dd>
   </dl>
   <div id="stats">
-    <div><b id="nPts">0</b><span>특징점</span></div>
+    <div><b id="nPts">0</b><span>지도 점</span></div>
     <div><b id="nCells">0</b><span>공간 셀</span></div>
     <div><b id="nObj">0</b><span>추적 객체</span></div>
-    <div><b id="nFps">0</b><span>FPS</span></div>
+    <div><b id="nFps">0</b><span>처리 FPS</span></div>
   </div>
 </header>
 
 <nav id="bar">
   <button id="bFollow" class="on">따라가기</button>
-  <button id="bRecenter">정면 재설정</button>
   <button id="bPip" class="on">카메라 화면</button>
   <button id="bPause">일시정지</button>
-  <button id="bReset">맵 초기화</button>
+  <button id="bReset">다시 시작</button>
   <button id="bHome">처음으로</button>
 </nav>
 
-<div id="pad" hidden>
-  <button data-m="f" aria-label="앞으로">▲</button>
-  <button data-m="l" aria-label="왼쪽">◀</button>
-  <button data-m="b" aria-label="뒤로">▼</button>
-  <button data-m="r" aria-label="오른쪽">▶</button>
-</div>
+<section id="verify" hidden>
+  <h2>시뮬레이션 검증 <span id="vTime"></span></h2>
+  <table id="vTable"><tbody></tbody></table>
+  <p id="vNote">정답 경로는 초록 선, 추정 경로는 빨간 선입니다.</p>
+</section>
 
 <figure id="pip" hidden>
   <video id="vid" playsinline muted autoplay></video>
@@ -54,24 +52,26 @@
 <section id="start">
   <div class="card">
     <h2>카메라 공간 맵</h2>
-    <p>카메라가 보는 윤곽과 색을 3차원 가상 공간에 얇은 선과 점으로 쌓아 올립니다. 기기를 돌리거나 걸어가면 새로운 공간 셀이 생기고, 사물과 움직이는 물체는 박스와 벡터로 표시됩니다. 화면 밖으로 나간 물체는 마지막 위치에 반투명하게 남았다가 1초 뒤 사라집니다.</p>
+    <p>자율주행차가 주변을 인식하는 방식으로 동작합니다. 카메라와 자이로 센서로 현재 위치를 스스로 추정하고, 시차로 삼각측량한 점과 얇은 선으로 공간을 그립니다. 인식한 물체는 실제 모양 그대로 3D에 세워지고, 화면 밖으로 나가면 마지막 위치에 반투명하게 1초 머문 뒤 사라집니다.</p>
+    <label class="hgt" for="camH">카메라 높이(바닥에서) <output id="camHv">1.20 m</output></label>
+    <input id="camH" type="range" min="0.6" max="1.8" step="0.05" value="1.2">
+    <p class="small">바닥 평면까지의 높이로 실제 거리 축척을 맞춥니다. 앉아서 들면 약 1.1 m, 서서 들면 약 1.4 m입니다.</p>
     <div class="go">
       <button id="sCam" class="primary">카메라로 시작</button>
-      <label class="btn" for="sFile">동영상 파일로 시작</label>
-      <input id="sFile" type="file" accept="video/*" hidden>
-      <button id="sDemo">데모 보기</button>
+      <button id="sSim">시뮬레이션 검증 실행</button>
     </div>
     <p id="sMsg" class="msg"></p>
-    <ul class="tips">
-      <li>iPad Safari에서 HTTPS 주소로 열고, 카메라·동작 및 방향 권한을 허용하세요.</li>
-      <li>기기를 천천히 돌리면 주변이 지도에 채워집니다. 걸으면 걸음 수만큼 앞으로 이동합니다.</li>
-      <li>3D 화면은 한 손가락으로 회전, 두 손가락으로 확대·이동합니다.</li>
-    </ul>
   </div>
 </section>
 
 <script src="lib/three.min.js"></script>
 <script src="lib/OrbitControls.js"></script>
-<script src="app.js"></script>
+<script src="js/geometry.js"></script>
+<script src="js/vision.js"></script>
+<script src="js/segment.js"></script>
+<script src="js/tracker.js"></script>
+<script src="js/odometry.js"></script>
+<script src="js/sim.js"></script>
+<script src="js/app.js"></script>
 </body>
 </html>
