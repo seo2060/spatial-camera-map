@@ -30,7 +30,9 @@ const ease = u => u * u * (3 - 2 * u);
 
 class Sim {
   constructor(o = {}) {
-    this.W = 640; this.H = 480; this.camH = o.camH || 1.25; this.fovLong = 63 * DEG;
+    // ?fov=N: the simulated lens differs from the 63 degrees the app assumes
+    const fq = typeof location !== 'undefined' && /[?&]fov=([\d.]+)/.exec(location.search);
+    this.W = 640; this.H = 480; this.camH = o.camH || 1.25; this.fovLong = (fq ? +fq[1] : 63) * DEG;
     this.duration = PATH[PATH.length - 1][0];
     this.canvas = document.createElement('canvas'); this.canvas.width = this.W; this.canvas.height = this.H;
     this.renderer = new T.WebGLRenderer({ canvas: this.canvas, antialias: true, preserveDrawingBuffer: true });
@@ -62,7 +64,9 @@ class Sim {
       }
       g.fillStyle = '#7b6f60'; g.fillRect(0, h - 26, w, 26);
     });
-    const floorTex = canvasTex(1024, 1024, (g, w, h) => {
+    // ?room=hard: a plain, nearly featureless floor, as in many real rooms
+    const hard = typeof location !== 'undefined' && /[?&]room=hard\b/.test(location.search);
+    const floorTex = hard ? canvasTex(512, 512, (g, w, h) => { g.fillStyle = '#b8b1a4'; g.fillRect(0, 0, w, h); speckle(g, w, h, rng(3), 4000, 0.05); }, [5, 5]) : canvasTex(1024, 1024, (g, w, h) => {
       const q = rng(3);
       for (let i = 0; i < 16; i++) { g.fillStyle = `hsl(28,${35 + q() * 15}%,${36 + q() * 14}%)`; g.fillRect(0, i * 64, w, 64); }
       g.strokeStyle = 'rgba(20,10,0,.55)'; g.lineWidth = 2;

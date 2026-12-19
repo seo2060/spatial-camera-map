@@ -1,6 +1,6 @@
 /* Spatial camera map: perception pipeline modelled on self-driving cars.
    sensors (camera + gyroscope) -> ego pose (visual-inertial odometry) -> mapping (triangulated points,
-   observed space cells) -> objects (detection, 3D placement, Kalman tracking, cut-out shape) -> display.
+   observed space cells) -> objects (detection, 3D placement, Kalman tracking, outline corner points) -> display.
    The red sphere is always the estimated camera position; nothing but the sensors moves it. */
 {
 const $ = id => document.getElementById(id);
@@ -186,49 +186,49 @@ function pushTrail(tr, C) {
 const gtCam = new T.Mesh(new T.SphereGeometry(0.035, 12, 8), new T.MeshBasicMaterial({ color: 0x7be0a8 }));
 gtCam.visible = false; scene.add(gtCam);
 
-/* ---------- objects: cut-out shape with relief, outline, label, vector, motion arrow ---------- */
+/* ---------- objects: vector outline (corner points joined by thin lines, front and back), label, vector, motion arrow ---------- */
 const labelsEl = $('labels');
 const cropCv = document.createElement('canvas'); cropCv.width = cropCv.height = 64;
 const cropCx = cropCv.getContext('2d', { willReadFrequently: true });
+const BOX = [[0, 0], [1, 0], [1, 1], [0, 1]]; // outline used until the object's own outline is known
 function makeVis(t) {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
-  const tex = new T.CanvasTexture(cv);
-  const geo = new T.PlaneGeometry(1, 1, 24, 24);
-  const mesh = new T.Mesh(geo, new T.MeshBasicMaterial({ map: tex, transparent: true, side: T.DoubleSide, depthWrite: false, alphaTest: 0.03 }));
-  const outline = new T.LineLoop(new T.BufferGeometry(), new T.LineBasicMaterial({ color: C_OBJ, transparent: true }));
-  const g = new T.Group(); g.add(mesh, outline);
+  const edges = new T.LineSegments(new T.BufferGeometry(), new T.LineBasicMaterial({ color: C_OBJ, transparent: true }));
+  const verts = new T.Points(new T.BufferGeometry(), new T.PointsMaterial({ color: C_OBJ, size: 0.035, transparent: true, depthWrite: false }));
+  const g = new T.Group(); g.add(edges, verts);
   const drop = new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(), new T.Vector3()]), new T.LineBasicMaterial({ color: C_OBJ, transparent: true, opacity: 0.5 }));
   const vec = new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(), new T.Vector3()]), new T.LineDashedMaterial({ color: C_OBJ, dashSize: 0.08, gapSize: 0.06, transparent: true, opacity: 0.5 }));
   const arrow = new T.ArrowHelper(new T.Vector3(1, 0, 0), new T.Vector3(), 0.5, C_MOV, 0.12, 0.07);
   arrow.line.material.transparent = arrow.cone.material.transparent = true;
-  for (const o of [drop, vec]) o.frustumCulled = false;
+  for (const o of [drop, vec, edges, verts]) o.frustumCulled = false;
   scene.add(g, drop, vec, arrow);
   const el = document.createElement('div'); el.className = 'tag'; labelsEl.appendChild(el);
-  t.vis = { g, mesh, outline, drop, vec, arrow, el, cv, tex, hasShape: false };
+  t.vis = { g, edges, verts, drop, vec, arrow, el, poly: null };
+  setOutline(t, BOX);
 }
 function dropVis(t) {
   const v = t.vis; if (!v) return;
   scene.remove(v.g, v.drop, v.vec, v.arrow);
-  v.mesh.geometry.dispose(); v.mesh.material.dispose(); v.tex.dispose(); v.outline.geometry.dispose(); v.outline.material.dispose();
-  v.drop.geometry.dispose(); v.vec.geometry.dispose(); v.el.remove(); t.vis = null;
+  for (const o of [v.edges, v.verts, v.drop, v.vec]) { o.geometry.dispose(); o.material.dispose(); }
+  v.el.remove(); t.vis = null;
 }
-/* write the segmented crop into the object's texture, outline and relief */
-function applyShape(t) {
-  const v = t.vis, s = t.shape;
-  const ctx = v.cv.getContext('2d'), img = ctx.createImageData(64, 64);
-  for (let i = 0; i < 64 * 64; i++) { img.data[4 * i] = s.rgba[4 * i]; img.data[4 * i + 1] = s.rgba[4 * i + 1]; img.data[4 * i + 2] = s.rgba[4 * i + 2]; img.data[4 * i + 3] = Math.round(s.alpha[i] * 255); }
-  ctx.putImageData(img, 0, 0);
-  v.tex.needsUpdate = true;
-  const pos = v.mesh.geometry.attributes.position, uv = v.mesh.geometry.attributes.uv;
-  const th = Math.min(t.size[0], t.size[1]) * 0.35;
-  for (let i = 0; i < pos.count; i++) {
-    const x = Math.min(63, Math.round(uv.getX(i) * 63)), y = Math.min(63, Math.round((1 - uv.getY(i)) * 63));
-    pos.setZ(i, s.relief[y * 64 + x] * th);
+/* the outline's corner points on the object's front and back faces, joined around the outline and front to back */
+function setOutline(t, poly) {
+  const v = t.vis, n = poly.length;
+  const depth = Math.min(0.8, Math.max(0.08, Math.min(t.size[0], t.size[1]) * 0.6)); // thickness, metres
+  v.depth = depth; v.poly = poly;
+  const P = (k, z) => [poly[k][0] - 0.5, 0.5 - poly[k][1], z];
+  const seg = [], pts = [];
+  for (let k = 0; k < n; k++) {
+    const j = (k + 1) % n;
+    seg.push(...P(k, 0.5), ...P(j, 0.5), ...P(k, -0.5), ...P(j, -0.5), ...P(k, 0.5), ...P(k, -0.5));
+    pts.push(...P(k, 0.5), ...P(k, -0.5));
   }
-  pos.needsUpdate = true;
-  v.outline.geometry.dispose();
-  v.outline.geometry = new T.BufferGeometry().setFromPoints(s.contour.map(([x, y]) => new T.Vector3(x - 0.5, 0.5 - y, 0.002)));
-  v.hasShape = true; t.shapeNew = false;
+  v.edges.geometry.dispose(); v.edges.geometry = new T.BufferGeometry(); v.edges.geometry.setAttribute('position', new T.Float32BufferAttribute(seg, 3));
+  v.verts.geometry.dispose(); v.verts.geometry = new T.BufferGeometry(); v.verts.geometry.setAttribute('position', new T.Float32BufferAttribute(pts, 3));
+}
+function applyShape(t) {
+  if (t.shape.poly && t.shape.poly.length >= 3) setOutline(t, t.shape.poly);
+  t.shapeNew = false;
 }
 function shapeFor(src, box, scale, K) {
   const sx = box.x * scale, sy = box.y * scale, sw = Math.max(2, box.w * scale), sh = Math.max(2, box.h * scale);
@@ -237,7 +237,7 @@ function shapeFor(src, box, scale, K) {
   const rgba = cropCx.getImageData(0, 0, 64, 64).data;
   const edge = { l: box.x < 3, r: box.x + box.w > K.w - 3, t: box.y < 3, b: box.y + box.h > K.h - 3 };
   const s = Seg.segment(rgba, 64, 64, edge);
-  s.rgba = rgba;
+  s.poly = s.ok ? Seg.outline(s.mask, 64, 64) : null; // corner points of the object's own outline
   return s;
 }
 const _p = new T.Vector3(), _q = new T.Vector3();
@@ -251,10 +251,9 @@ function drawObjects() {
     if (t.shape && t.shapeNew && t.state === 'tracked') applyShape(t);
     const X = Tracker.drawPos(t), live = t.state === 'tracked', col = t.moving ? C_MOV : C_OBJ;
     if (live) n++;
-    if (live) { v.g.position.set(X[0], X[1], X[2]); v.g.scale.set(t.size[0], t.size[1], 1); v.g.lookAt(t.from[0], t.from[1], t.from[2]); }
-    v.mesh.visible = v.hasShape;
-    v.mesh.material.opacity = t.alpha;
-    v.outline.material.opacity = t.alpha; v.outline.material.color.setHex(col);
+    if (live) { v.g.position.set(X[0], X[1], X[2]); v.g.scale.set(t.size[0], t.size[1], v.depth); v.g.lookAt(t.from[0], t.from[1], t.from[2]); }
+    v.edges.material.opacity = t.alpha; v.edges.material.color.setHex(col);
+    v.verts.material.opacity = Math.min(1, t.alpha * 1.4); v.verts.material.color.setHex(col);
     const d = v.drop.geometry.attributes.position;
     d.setXYZ(0, X[0], X[1] - t.size[1] / 2, X[2]); d.setXYZ(1, X[0], 0, X[2]); d.needsUpdate = true;
     v.drop.material.opacity = 0.5 * t.alpha; v.drop.material.color.setHex(col);
@@ -350,13 +349,21 @@ function processFrame(src, sw, sh, now, imuQ, gt) {
   const rgba = px.getImageData(0, 0, PW, PH).data;
   V.toGray(rgba, PW * PH, gray);
   const r = odo.step(gray, rgba, imuQ);
+  if (r.recal) clearCloud(); // the lens model changed a lot: the map is rebuilt with the corrected lens
+  if (S.mode === 'camera' && odo.calibrated && !odo.fovSaved) { try { localStorage.setItem(FOV_KEY, String(odo.fov)); } catch (e) { } odo.fovSaved = true; }
   // map
   const vis = odo.tracks.filter(t => t.mapped && !t.dyn && t.lm);
   for (const m of r.mapped) {
     addPoint(m);
     observeRay(odo.pose.C, m.X, m.X[1] > 0.15);
-    const near = vis.filter(t => t.id !== m.id).map(t => ({ t, d: Math.hypot(t.x - m.x, t.y - m.y) })).filter(o => o.d < 28).sort((a, b) => a.d - b.d).slice(0, 2);
-    for (const o of near) if (G.dist(o.t.lm.X, m.X) < 0.45) addLine(m.id, o.t.id);
+    // feature points are corners of outlines: join two of them only where an image outline runs between them
+    const near = vis.filter(t => t.id !== m.id).map(t => ({ t, d: Math.hypot(t.x - m.x, t.y - m.y) })).filter(o => o.d > 3 && o.d < 48).sort((a, b) => a.d - b.d);
+    let joined = 0;
+    for (const o of near) {
+      if (joined >= 3) break;
+      if (G.dist(o.t.lm.X, m.X) > 0.7) continue;
+      if (V.edgeSupport(gray, PW, PH, m.x, m.y, o.t.x, o.t.y) >= 0.8) { addLine(m.id, o.t.id); joined++; }
+    }
   }
   for (const u of r.updated) movePoint(u.id, u.X);
   cellAt(odo.pose.C[0], odo.pose.C[2], performance.now());
@@ -462,20 +469,25 @@ class Metrics {
 
 /* ---------- sensors (iPad) ---------- */
 const imuBuf = [];
-let yaw0 = null;
+let yaw0 = null, imuIgnored = false;
 const q1 = [-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)];
 const screenAngle = () => ((screen.orientation && screen.orientation.angle != null) ? screen.orientation.angle : (window.orientation || 0)) * DEG;
 function onOrientation(e) {
-  if (e.alpha == null || S.mode !== 'camera') return;
+  if (e.alpha == null || S.mode !== 'camera' || imuIgnored) return;
   let q = G.qMul(G.qMul(G.qYXZ(e.beta * DEG, e.alpha * DEG, -e.gamma * DEG), q1), G.qAxisAngle([0, 0, 1], -screenAngle()));
-  if (yaw0 === null) { const f = G.qRot(q, [0, 0, -1]); yaw0 = Math.atan2(-f[0], -f[2]); }
+  if (yaw0 === null) {
+    // a sensor that only starts after the map was begun without it would disagree with the map's
+    // gravity direction, so it is left out for this session
+    if (camFrames) { imuIgnored = true; return; }
+    const f = G.qRot(q, [0, 0, -1]); yaw0 = Math.atan2(-f[0], -f[2]);
+  }
   q = G.qMul(G.qAxisAngle([0, 1, 0], -yaw0), q);
   imuBuf.push({ t: performance.now(), q });
   if (imuBuf.length > 40) imuBuf.shift();
 }
 /* orientation at time t (camera frames arrive a little after they are captured) */
 function imuAt(t) {
-  if (!imuBuf.length) return null;
+  if (!imuBuf.length || imuIgnored) return null;
   if (performance.now() - imuBuf[imuBuf.length - 1].t > 500) return null;
   for (let i = imuBuf.length - 1; i > 0; i--) {
     const a = imuBuf[i - 1], b = imuBuf[i];
@@ -494,14 +506,18 @@ function stopSource() {
   metrics = null; S.mode = null;
   $('verify').hidden = true; gtCam.visible = false;
 }
+function clearCloud() { pN = lN = 0; slotOf.clear(); linesOf.clear(); lineSet.clear(); cloudDirty = true; flushCloud(); }
+/* lens field of view: learned on this device by the self-calibration and kept for the next visit */
+const FOV_KEY = 'scm.fov';
+const storedFov = () => { try { const v = +localStorage.getItem(FOV_KEY); return v > 0.6 && v < 1.7 ? v : null; } catch (e) { return null; } };
 function resetAll() {
   odo.camH = S.camH; odo.reset(); PH = 0;
   tracker.tracks.forEach(dropVis); tracker = new Tracker();
-  pN = lN = 0; slotOf.clear(); linesOf.clear(); lineSet.clear(); cloudDirty = true; flushCloud();
+  clearCloud();
   for (const c of cells.values()) { cellGroup.remove(c.o); if (c.o.material !== cellMat) c.o.material.dispose(); }
   cells.clear(); spawning.length = 0;
   for (const tr of [trail, gtTrail]) { tr.n = 0; tr.last = null; tr.line.geometry.setDrawRange(0, 0); }
-  imuBuf.length = 0; yaw0 = null; pendingDets.length = 0;
+  imuBuf.length = 0; yaw0 = null; imuIgnored = false; pendingDets.length = 0;
   controls.target.set(0, S.camH, 0); view.position.set(0, S.camH + 2.4, 3.8);
   setFollow(true);
 }
@@ -519,7 +535,6 @@ $('sCam').onclick = async () => {
   msg('');
   const perms = [];
   try { if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) perms.push(DeviceOrientationEvent.requestPermission()); } catch (e) { }
-  try { if (window.DeviceMotionEvent && DeviceMotionEvent.requestPermission) perms.push(DeviceMotionEvent.requestPermission()); } catch (e) { }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     msg(window.isSecureContext ? '이 브라우저는 카메라를 지원하지 않습니다.' : '카메라는 HTTPS 주소에서만 열립니다.');
     return;
@@ -532,10 +547,12 @@ $('sCam').onclick = async () => {
     vid.srcObject = stream; vid.style.display = '';
     await vid.play().catch(() => { });
     S.camH = +$('camH').value;
+    odo.fov = storedFov() || 63 * DEG; odo.calibrated = false; odo.fovSaved = false;
     resetAll();
     addEventListener('deviceorientation', onOrientation);
     begin('camera', '후면 카메라');
     const denied = perms.length && !res.every(r => r.status === 'fulfilled' && r.value === 'granted');
+    sensorsExpected = !denied && 'DeviceOrientationEvent' in window; // only orientation is used
     $('stPose').textContent = denied ? '센서 권한 없음: 영상만으로 회전 추정' : '시작 중';
     loadDetector();
     cameraLoop();
@@ -544,16 +561,26 @@ $('sCam').onclick = async () => {
     msg(e && e.name === 'NotAllowedError' ? '카메라가 허용되지 않았습니다. 설정 › Safari › 카메라에서 허용해 주세요. 미리보기 창에서는 카메라가 막혀 있으니 시뮬레이션 검증을 실행해 보세요.' : '카메라를 열 수 없습니다: ' + (e && e.message || e));
   }
 };
+let camFrames = 0, camStart = 0, sensorsExpected = false;
 function cameraLoop() {
+  camFrames = 0; camStart = performance.now();
   const useRVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
   let lastTime = -1;
   const onFrame = (nowTs, meta) => {
     if (S.mode !== 'camera') return;
     if (!S.paused && vid.videoWidth) {
-      const capture = meta && meta.captureTime ? meta.captureTime : performance.now() - 45;
-      if (!meta || meta.mediaTime !== lastTime) {
+      const nowT = performance.now();
+      // capture time of this frame; some browsers report it on another clock, so check it is plausible
+      const capture = meta && meta.captureTime && Math.abs(nowT - meta.captureTime) < 300 ? meta.captureTime : nowT - 45;
+      const imu = imuAt(capture);
+      // gravity must be known before the first map point is placed; wait up to 2 s for the sensor
+      if (!imu && !camFrames && nowT - camStart < (sensorsExpected ? 2000 : 600)) {
+        $('stPose').textContent = '기울기 센서 기다리는 중';
+      } else if (!meta || meta.mediaTime !== lastTime) {
         lastTime = meta ? meta.mediaTime : -1;
-        processFrame(vid, vid.videoWidth, vid.videoHeight, performance.now(), imuAt(capture), null);
+        camFrames++;
+        processFrame(vid, vid.videoWidth, vid.videoHeight, nowT, imu, null);
+        if (window.__camTrace) window.__camTrace.push({ mt: meta ? meta.mediaTime : -1, C: odo.pose.C.slice(), q: odo.pose.q.slice(), ok: lastResult.ok, still: lastResult.still, nPts: pN, nT: odo.tracks.length, inl: lastResult.inliers || 0, imu: !!imu, ign: imuIgnored, fov: +(odo.fov / DEG).toFixed(2), recal: lastResult.recal, dbg: odo.dbg, ws: odo.wasStill }); // test hook
         runDetector(vid, vid.videoWidth, vid.videoHeight);
       }
     }
@@ -565,6 +592,7 @@ function cameraLoop() {
 $('sSim').onclick = () => {
   stopSource();
   S.camH = 1.25; // the simulated camera's true height: a known calibration, like a car's camera mount
+  odo.fov = 63 * DEG; odo.calibrated = false; odo.fovSaved = true;
   resetAll();
   sim = new Sim({ camH: 1.25 });
   sim.canvas.className = 'src';

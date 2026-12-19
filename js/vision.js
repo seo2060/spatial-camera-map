@@ -6,6 +6,29 @@ const V = {};
 
 V.toGray = (rgba, n, out) => { for (let i = 0, j = 0; i < n; i++, j += 4) out[i] = 0.299 * rgba[j] + 0.587 * rgba[j + 1] + 0.114 * rgba[j + 2]; return out; };
 
+/* how much of the straight segment between two image points runs along an image edge (an outline):
+   fraction of samples where the brightness gradient is strong and points across the segment.
+   Samples allow +-1 px of sideways offset, so slightly curved or aliased outlines still count. */
+V.edgeSupport = (g, w, h, x0, y0, x1, y1, th = 8) => {
+  const L = Math.hypot(x1 - x0, y1 - y0);
+  if (L < 2) return 0;
+  const nx = -(y1 - y0) / L, ny = (x1 - x0) / L, N = Math.max(6, Math.min(24, Math.round(L / 2)));
+  let good = 0;
+  for (let k = 1; k <= N; k++) {
+    const u = 0.1 + 0.8 * k / (N + 1);
+    let best = 0;
+    for (let o = -1; o <= 1; o++) {
+      const x = Math.round(x0 + (x1 - x0) * u + nx * o), y = Math.round(y0 + (y1 - y0) * u + ny * o);
+      if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue;
+      const gx = (g[y * w + x + 1] - g[y * w + x - 1]) / 2, gy = (g[(y + 1) * w + x] - g[(y - 1) * w + x]) / 2;
+      const m = Math.hypot(gx, gy);
+      if (m > th && Math.abs(gx * nx + gy * ny) / m > 0.75) best = 1;
+    }
+    good += best;
+  }
+  return good / N;
+};
+
 /* separable [1 2 1]/4 blur */
 V.blur = (src, w, h, dst) => {
   const t = new Float32Array(w * h);
@@ -233,5 +256,11 @@ root.SCM.V = V;
   const s0 = mk(0, 0), s1 = mk(0.6, 0.3);
   const m2 = V.motionMask(s1, s0, w, h, (x, y) => [x - 0.6, y - 0.3]);
   ok(V.regions(m2.mask, w, h).boxes.length === 0, 'compensated camera motion gives no false moving region', m2.changed);
+  { // edge support: along a rectangle's side yes, across its flat inside no
+    const w = 60, h = 40, g = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) g[y * w + x] = x >= 10 && x < 50 && y >= 8 && y < 32 ? 160 : 60;
+    ok(V.edgeSupport(g, w, h, 10, 8, 49, 8) > 0.9, 'segment along an outline is supported', V.edgeSupport(g, w, h, 10, 8, 49, 8).toFixed(2));
+    ok(V.edgeSupport(g, w, h, 10, 8, 49, 31) < 0.2, 'segment across a flat area is not', V.edgeSupport(g, w, h, 10, 8, 49, 31).toFixed(2));
+  }
 });
 })(typeof window !== 'undefined' ? window : globalThis);

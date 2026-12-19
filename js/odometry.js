@@ -25,6 +25,14 @@ class Odometry {
     this.prev = null; this.prevQ = null; this.prevImu = null; this.frame = 0; this.zupt = 0; this.wasStill = false; this.velMap = null; this.lastSolved = null;
     this.qc = G.qId();         // orientation chain: gyroscope + feature-bundle rotation (never the map)
     this.kf = null;            // key frame for start-up without 3D points
+    this.pendingLens = null;
+    this.cal = { v: 0, g: 0 }; // lens self-calibration: vision rotation vs gyroscope rotation
+    this.recal = false;
+  }
+  /* the map was made with the old lens model: start it again (the position is kept) */
+  clearMap() {
+    for (const t of this.tracks) { t.lm = null; t.mapped = false; t.anchor = this.anchor(t); }
+    this.kf = null;
   }
   setSize(w, h) { this.K = G.intrinsics(w, h, this.fov); this.K1 = G.intrinsics(w >> 1, h >> 1, this.fov); }
 
@@ -46,9 +54,15 @@ class Odometry {
 
   /* gray: Float32Array w*h, rgba: matching colours, imuQ: world-from-camera quaternion or null */
   step(gray, rgba, imuQ) {
+    let recal = false;
+    if (this.pendingLens) { // new lens model from the self-calibration, applied between frames
+      this.fov = this.pendingLens.fov; this.setSize(this.K.w, this.K.h); this.calWin = null;
+      if (this.pendingLens.big) { this.clearMap(); recal = true; }
+      this.pendingLens = null;
+    }
     const K = this.K, f = K.f, w = K.w, h = K.h;
     const pyr = V.pyramid(gray, w, h, 3);
-    const out = { mapped: [], updated: [], boxes: [], ok: false };
+    const out = { mapped: [], updated: [], boxes: [], ok: false, recal };
     this.frame++;
     if (!this.prev) {
       this.pose.q = this.qc = imuQ || G.qId(); this.prev = pyr; this.prevQ = this.pose.q; this.prevImu = imuQ;
@@ -75,6 +89,27 @@ class Odometry {
     // 2. rotation: measured from all tracked features, held to the gyroscope's absolute orientation
     const statics = alive.filter(t => !t.dyn); // points on moving objects say nothing about the camera
     const Rrel = statics.length >= 15 ? this.relRotation(statics) : qRelPred;
+    // lens self-calibration: in a turn, the image rotates by (true focal / assumed focal) x the gyro angle
+    // compared over 10-frame windows so that sensor noise and timing jitter average out
+    this.qv = G.qNorm(G.qMul(this.qv || G.qId(), G.qConj(Rrel)));
+    const okFrame = imuQ && statics.length >= 30 && G.norm(this.vel) < 0.004;
+    if (!okFrame) this.calWin = null;
+    else if (!this.calWin) this.calWin = { qv: this.qv, qi: imuQ, n: 0 };
+    else if (++this.calWin.n >= 10) {
+      const tv = G.qAngle(this.qv, this.calWin.qv), tg = G.qAngle(imuQ, this.calWin.qi);
+      if (tg > 3 * DEG && tg < 40 * DEG) { this.cal.v += tv; this.cal.g += tg; }
+      this.calWin = { qv: this.qv, qi: imuQ, n: 0 };
+      if (this.cal.g > 30 * DEG && !this.calibrated) {
+        // each batch estimates the true focal length; the estimates are averaged, weighted by rotation
+        const wgt = this.cal.g, est = f * this.cal.v / this.cal.g, L = Math.max(w, h) / 2;
+        this.cal = { v: 0, g: 0 };
+        this.calF = this.calF || { sw: 0, swf: 0 };
+        this.calF.sw += wgt; this.calF.swf += wgt * est;
+        const F = this.calF.swf / this.calF.sw, r = F / f;
+        if (Math.abs(r - 1) > 0.015) this.pendingLens = { fov: Math.min(95 * DEG, Math.max(35 * DEG, 2 * Math.atan(L / F))), big: Math.abs(r - 1) > 0.03 };
+        if (this.calF.sw > 120 * DEG) this.calibrated = true; // enough turning seen: the lens is known
+      }
+    }
     const qVis = G.qNorm(G.qMul(this.qc, G.qConj(Rrel)));
     // complementary filter: the gyroscope's orientation is absolute (gravity) but arrives one frame late,
     // so it is trusted while turning slowly and only lightly while turning fast; while translating,
@@ -108,7 +143,7 @@ class Odometry {
         const inl = used.filter((t, i) => r.err[i] * f < 4).length;
         // innovation gate: a weakly supported solution must stay close to the motion prediction
         const jump = G.dist(r.C, Cpred);
-        if (inl >= 8 && r.sigmaC < 0.15 && jump < 0.5 && (inl >= 20 || jump < 0.02)) solved = r;
+        if (inl >= 8 && r.sigmaC < 0.15 && jump < 0.5 && (inl >= 20 || jump < Math.max(0.02, 3 * r.sigmaC))) solved = r; // gate scaled by the solution's own uncertainty
         used.forEach((t, i) => {
           const e = r.err[i] * f;
           if (e < 4) { t.lm.nIn++; t.lm.bad = 0; } else { t.lm.bad++; t.lm.nOut++; }
@@ -118,16 +153,17 @@ class Odometry {
       }
     }
     this.dbg = solved ? { used: used.length, src: used.reduce((a, t) => (a[t.lm.src] = (a[t.lm.src] || 0) + 1, a), {}), wrot: +(G.norm(solved.w) / DEG).toFixed(2) } : { used: used.length };
-    // zero-velocity update: if the image shows no motion beyond the rotation, the camera is not translating
-    const fl = alive.map(t => t.flow || 0).sort((x, y) => x - y), noFlow = fl.length >= 15 && fl[fl.length >> 1] < 0.3;
+    // zero-velocity update: no image motion beyond the rotation, and no motion measured by the map
+    const fl = alive.map(t => t.flow || 0).sort((x, y) => x - y), noFlowNow = fl.length >= 15 && fl[fl.length >> 1] < 0.3;
     if (solved) { // velocity measured by the map alone (unaffected by the zero-velocity hold)
       const vm = this.lastSolved ? G.sub(solved.C, this.lastSolved) : [0, 0, 0];
       this.velMap = G.add(G.scale(this.velMap || [0, 0, 0], 0.7), G.scale(vm, 0.3)); this.lastSolved = solved.C;
     }
-    this.zupt = noFlow && G.norm(this.velMap || [0, 0, 0]) < 0.004 ? (this.zupt || 0) + 1 : 0;
+    this.zupt = noFlowNow && G.norm(this.velMap || [0, 0, 0]) < 0.004 ? (this.zupt || 0) + 1 : 0;
+    const noFlow = this.zupt >= 5;
     if (solved) {
       const prevRaw = this.raw;
-      this.raw = this.zupt >= 5 ? prevRaw : solved.C;
+      this.raw = noFlow ? prevRaw : solved.C;
       this.vel = G.add(G.scale(this.vel, 0.6), G.scale(G.sub(this.raw, prevRaw), 0.4));
       this.pose.q = solved.q; this.lostFrames = 0; out.ok = true; // tilt is held to gravity (IMU); the map may only refine yaw
     } else { // short gap: continue the measured motion briefly, then stop
@@ -141,11 +177,14 @@ class Odometry {
     if (dd > DB) this.pose.C = G.add(this.raw, G.scale(G.sub(this.pose.C, this.raw), DB / dd));
     this.hist.push(this.raw.slice()); if (this.hist.length > 12) this.hist.shift();
     const still = this.hist.length >= 12 && G.dist(this.hist[0], this.raw) < 0.012;
-    this.wasStill = still;
+    // 'still' needs a well-supported position: a position that only stopped changing because tracking
+    // was lost must not lock the camera in place
+    this.goodRun = solved && out.inliers >= 15 ? (this.goodRun || 0) + 1 : 0;
+    this.wasStill = still && this.goodRun >= 6;
     out.sigmaC = solved ? solved.sigmaC : Infinity;
     // 4. moving points: image motion that the camera's own motion does not explain
     for (const t of alive) {
-      const resid = still ? t.flow : (t.err || 0), lim = still ? 1.5 : 6;
+      const resid = this.wasStill ? t.flow : (t.err || 0), lim = this.wasStill ? 1.5 : 6;
       t.dynScore = resid > lim ? t.dynScore + 1 : Math.max(0, t.dynScore - 0.5);
       if (t.dynScore >= 3 && !t.dyn) { t.dyn = true; t.lm = null; }
       else if (t.dyn && t.dynScore === 0) { t.dyn = false; t.anchor = this.anchor(t); }
@@ -160,11 +199,19 @@ class Odometry {
       const d = G.rayWorld(K, this.pose.q, t.x, t.y), C = this.raw;
       if (t.anchor && G.dist(t.anchor.C, C) > 0.04) {
         const ang = Math.acos(Math.min(1, G.dot(t.anchor.d, d)));
-        const groundOk = t.lm && t.lm.src === 'ground' && t.lm.nIn >= 5 && !t.lm.bad;
-        if (ang > 4 * DEG && !groundOk && (!t.lm || t.lm.src !== 'tri' || ang > t.lm.ang + 0.5 * DEG)) {
+        const ground = t.lm && t.lm.src === 'ground';
+        if (ang > 2.5 * DEG && !(ground && t.lm.confirmed) && (!t.lm || ground || ang > t.lm.ang + 0.5 * DEG)) {
           const r = G.triangulate(t.anchor.C, t.anchor.d, C, d);
+          if (ground && r) {
+            // the floor guess is tested by parallax: confirmed if the measured range agrees, replaced if not
+            const dg = G.dist(t.lm.X, C), dt = G.dist(r.X, C), rel = Math.abs(dt - dg) / dg;
+            if (ang < 4 * DEG || (rel > 0.15 && rel < 0.25)) continue;
+            if (rel <= 0.15) { t.lm.confirmed = true; continue; }
+            t.noGround = true; t.lm = null;
+          }
           if (r && r.gap < 0.02 * r.t && r.t < 15 && r.X[1] > -0.2) {
             const was = t.lm && t.lm.src === 'tri';
+            if (ground) t.lm = null;
             t.lm = { X: r.X, src: 'tri', ang, nIn: was ? t.lm.nIn : 0, nOut: 0, bad: 0 };
             if (t.mapped) out.updated.push({ id: t.id, X: r.X });
           }
@@ -181,13 +228,13 @@ class Odometry {
     // 6. map output: confirmed, still landmarks
     for (const t of alive) {
       if (t.dyn || !t.lm || t.mapped) continue;
-      if ((t.lm.src === 'tri' && t.lm.nIn >= 3) || (t.lm.src === 'boot' && t.lm.nIn >= 3) || (t.lm.src === 'ground' && t.lm.nIn >= 12)) {
+      if ((t.lm.src === 'tri' && t.lm.nIn >= 3) || (t.lm.src === 'boot' && t.lm.nIn >= 3) || (t.lm.src === 'ground' && (t.lm.confirmed || t.lm.nIn >= 30))) {
         t.mapped = true;
         out.mapped.push({ id: t.id, X: t.lm.X.slice(), col: t.col, x: t.x, y: t.y, src: t.lm.src });
       }
     }
     // 7. moving regions (rotation-compensated frame difference), only while the camera is not translating
-    if (still) {
+    if (this.wasStill) {
       const K1 = this.K1, M = G.qMat(G.qMul(G.qConj(this.prevQ), this.pose.q)), w1 = K1.w, h1 = K1.h;
       const m = V.motionMask(pyr[1].img, this.prev[1].img, w1, h1, (x, y) => {
         const a = (x - K1.cx) / K1.f, b = -(y - K1.cy) / K1.f;
@@ -197,7 +244,7 @@ class Odometry {
       });
       if (m.changed < m.valid * 0.25) out.boxes = V.regions(m.mask, w1, h1).boxes.map(b => ({ x: b.x0 * 2, y: b.y0 * 2, w: (b.x1 - b.x0 + 1) * 2, h: (b.y1 - b.y0 + 1) * 2 }));
     }
-    out.still = still;
+    out.still = this.wasStill;
     out.nTracks = alive.length;
     out.nLm = alive.filter(t => t.lm && !t.dyn).length;
     this.prev = pyr; this.prevQ = this.pose.q; this.prevImu = imuQ;
@@ -206,7 +253,7 @@ class Odometry {
   }
   /* expected reprojection noise of a landmark in pixels: weak triangulations count less */
   lmSigma(lm) {
-    if (lm.src === 'ground') return lm.nIn >= 5 ? 1.5 : 3;
+    if (lm.src === 'ground') return lm.confirmed ? 1.5 : 3; // a floor guess counts fully only once parallax confirmed it
     if (lm.src === 'boot') return 2.5;
     return 1.5 * Math.max(1, 6 * DEG / lm.ang);
   }

@@ -166,6 +166,55 @@ S.segment = (rgba, w, h, edge = {}) => {
   return { mask: m, alpha, relief, contour, ok };
 };
 
+/* outline polygon of the silhouette: the boundary is traced pixel by pixel (Moore neighbourhood) and
+   simplified (Douglas-Peucker) to the corner points where the outline changes direction.
+   Returns vertices in 0..1 box coordinates, in order around the outline. */
+const DIRS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+S.trace = (m, w, h) => {
+  const at = (x, y) => x >= 0 && y >= 0 && x < w && y < h && m[y * w + x];
+  let s = -1;
+  for (let i = 0; i < w * h; i++) if (m[i]) { s = i; break; }
+  if (s < 0) return [];
+  const sx = s % w, sy = (s / w) | 0, pts = [[sx, sy]];
+  let x = sx, y = sy, dir = 6; // came from above (raster order)
+  for (let step = 0; step < 4 * w * h; step++) {
+    let found = false;
+    for (let k = 0; k < 8; k++) {
+      const d = (dir + 6 + k) % 8, nx = x + DIRS[d][0], ny = y + DIRS[d][1];
+      if (at(nx, ny)) { x = nx; y = ny; dir = d; found = true; break; }
+    }
+    if (!found || (x === sx && y === sy)) break;
+    pts.push([x, y]);
+  }
+  return pts;
+};
+function dp(pts, a, b, eps, keep) {
+  const [ax, ay] = pts[a], [bx, by] = pts[b], L = Math.hypot(bx - ax, by - ay) || 1;
+  let best = -1, bd = 0;
+  for (let i = a + 1; i < b; i++) {
+    const d = Math.abs((bx - ax) * (ay - pts[i][1]) - (ax - pts[i][0]) * (by - ay)) / L;
+    if (d > bd) { bd = d; best = i; }
+  }
+  if (bd > eps) { dp(pts, a, best, eps, keep); keep.push(best); dp(pts, best, b, eps, keep); }
+}
+S.outline = (m, w, h, maxV = 20) => {
+  const pts = S.trace(m, w, h);
+  if (pts.length < 8) return [];
+  // split the closed outline at its two most distant points, then simplify both halves
+  let far = 0, fd = 0;
+  for (let i = 1; i < pts.length; i++) { const d = (pts[i][0] - pts[0][0]) ** 2 + (pts[i][1] - pts[0][1]) ** 2; if (d > fd) { fd = d; far = i; } }
+  const ring = pts.concat([pts[0]]);
+  let eps = Math.max(1, 0.025 * Math.hypot(w, h)), idx = [];
+  for (let it = 0; it < 8; it++) {
+    const keep = [0];
+    dp(ring, 0, far, eps, keep); keep.push(far); dp(ring, far, ring.length - 1, eps, keep);
+    idx = keep;
+    if (idx.length <= maxV) break;
+    eps *= 1.4;
+  }
+  return idx.map(i => [(ring[i][0] + 0.5) / w, (ring[i][1] + 0.5) / h]);
+};
+
 root.SCM = root.SCM || {};
 root.SCM.Seg = S;
 
@@ -187,5 +236,15 @@ root.SCM.Seg = S;
   // object cut by the frame on its left side
   const r2 = S.segment(rgba.slice(), w, h, { l: true });
   ok(r2.ok, 'segment works when a side touches the frame');
+  // outline vertices: few corner points that still enclose the silhouette
+  const poly = S.outline(r.mask, w, h);
+  const inPoly = (px, py) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j]; if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) c = !c; } return c; };
+  let a = 0, b = 0, c2 = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const g = r.mask[y * w + x], p = inPoly((x + 0.5) / w, (y + 0.5) / h); if (g && p) a++; else if (p) b++; else if (g) c2++; }
+  ok(poly.length >= 4 && poly.length <= 20, 'outline is reduced to its corner points', poly.length + ' vertices');
+  ok(a / (a + b + c2) > 0.85, 'outline polygon covers the silhouette (IoU > 0.85)', (a / (a + b + c2)).toFixed(3));
+  // a plain rectangle has exactly its four corners
+  const sq = new Uint8Array(w * h); for (let y = 10; y < 50; y++) for (let x = 8; x < 40; x++) sq[y * w + x] = 1;
+  ok(S.outline(sq, w, h).length === 4, 'rectangle outline has 4 vertices', S.outline(sq, w, h).length);
 });
 })(typeof window !== 'undefined' ? window : globalThis);
