@@ -4,7 +4,7 @@
     python3 server.py          # 브라우저로 http://localhost:8000/drive_sim/ 을 연다
 
 Python 이 20 Hz 로 자율주행(인지 → SLAM → 판단 → 제어)을 계산해 10 Hz 로 장면을 보내고,
-브라우저는 그것을 그리면서 사용자의 명령(최고 속도, 위치 추정 방법, GPS·차선 측정 끄기, 일시정지)을 Python 으로 보낸다.
+브라우저는 그것을 그리면서 사용자의 명령(최고 속도, 위치 추정 방법, GPS·차선 측정 끄기, 돌발 상황 만들기, 일시정지)을 Python 으로 보낸다.
 """
 import asyncio
 import functools
@@ -41,11 +41,27 @@ class Live:
         self.reset()
 
     def reset(self):
-        self.sim = Simulation(seed=self.seed)
+        # 실시간 모드는 모든 기능을 켠다: LiDAR 융합으로 운전, 입자 필터, GPS 속임 검사, 적응 필터
+        self.sim = Simulation(seed=self.seed, loc='fusion', lidar=('fusion',), pf=True, gps_monitor=True, adaptive=True)
 
     def static(self):
-        w = self.sim.w
-        return dict(type='static', lights=[dict(s=L['s'], heads=L['heads']) for L in w.lights])
+        return dict(type='static', **self.sim.static())
+
+    def event(self, kind):
+        """돌발 버튼: 지금 차 위치를 기준으로 사건을 만든다."""
+        s, sc = self.sim, self.sim.scn
+        rd = s.w.road
+        p = s.s_true
+        E = dict(pedestrian=dict(type='pedestrian', s=(p + 55) % rd.L, trigger=26.0, speed=2.5),
+                 glare=dict(type='glare', s=p, dur=5.0),
+                 ice=dict(type='ice', s0=(p + 15) % rd.L, s1=(p + 15) % rd.L + 120, mu=0.15, slip=0.08),
+                 spoof=dict(type='spoof', t0=s.t, rate=0.6, max=40.0, dir=(0.6, 0.8)),
+                 construction=dict(type='construction', s=(p + 150) % rd.L, len=48.0),
+                 cutin=dict(type='cutin', s=(p + 2) % rd.L),
+                 kidnap=dict(type='kidnap', t=s.t, dx=30.0, dy=-20.0, targets=['pf']))
+        if kind in E:
+            sc.add(E[kind])
+            return True
 
     def command(self, msg):
         c, v = msg.get('cmd'), msg.get('v')
@@ -64,6 +80,9 @@ class Live:
             self.paused = not self.paused
         elif c == 'speed':
             self.speed = float(min(max(v, 0.25), 8))
+        elif c == 'event':
+            if self.event(v):
+                return 'static'
         elif c == 'reset':
             self.reset()
             return 'reset'
@@ -80,6 +99,8 @@ class Live:
                     continue
                 if r == 'reset':
                     broadcast(self.clients, _dumps(dict(type='reset')))
+                    broadcast(self.clients, _dumps(self.static()))
+                elif r == 'static':                  # 가리개·빙판이 생겼으면 정적 장면을 다시 보낸다
                     broadcast(self.clients, _dumps(self.static()))
         finally:
             self.clients.discard(ws)

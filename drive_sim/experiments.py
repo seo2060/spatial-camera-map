@@ -97,7 +97,10 @@ def lm_error(s, name):
 
 
 def arr(log, key):
-    return np.array([r[key] for r in log])
+    v = [r.get(key, np.nan) for r in log]
+    if v and all(isinstance(x, (bool, np.bool_)) for x in v):
+        return np.array(v, bool)                 # 터널·눈부심 같은 참/거짓 기록은 그대로 (색인용)
+    return np.array(v, dtype=float)
 
 
 def stats(e):
@@ -286,7 +289,7 @@ def main():
                                  stop_err_mean=float(np.mean(np.abs(stops))) if stops else None,
                                  stop_err_max=float(np.max(np.abs(stops))) if stops else None)
     res['e4_closed_loop'] = e4
-    fig, ax = plt.subplots(1, 3, figsize=(16, 4.1), gridspec_kw=dict(width_ratios=[1.25, 1, 1]))
+    fig, ax = plt.subplots(1, 3, figsize=(17.5, 4.4), gridspec_kw=dict(width_ratios=[1.15, 1, 1], wspace=0.38))
     for lf, col, lab in ((False, C['red'], 'SLAM+GPS 만으로 운전'), (True, C['blue'], 'SLAM+GPS + 카메라 차선 측정')):
         lg = R[('e4', 0, 'slam_gps', lf)]['log']
         ax[0].plot(arr(lg, 't'), arr(lg, 'lat'), color=col, lw=1.2, label=lab)
@@ -317,7 +320,7 @@ def main():
         if key == 'lat_rmse':
             ref = e4['truth'][key]
             a_.axvline(ref, color=C['ink'], ls='--', lw=1)
-            a_.text(ref, -0.75, f' 참 위치로 운전 {ref:.2f}', fontsize=8, color=C['ink'])
+            a_.text(ref, 3.42, f'참 위치로 운전 {ref:.2f} ', fontsize=8, color=C['ink'], ha='right')
         a_.set_xscale('log')
         a_.set_xlim(0.01, 300)
         a_.set_yticks(yy)
@@ -400,12 +403,12 @@ def main():
     print(f'완료: {res["total_time_s"]:.0f} 초')
 
 
-def _shade(ax, t, mask, label):
+def _shade(ax, t, mask, label, color=None, alpha=0.12):
     if not mask.any():
         return
     edges = np.flatnonzero(np.diff(np.r_[0, mask.astype(int), 0]))
     for k, (a, b) in enumerate(zip(edges[::2], edges[1::2])):
-        ax.axvspan(t[a], t[b - 1], color=C['ink2'], alpha=0.12, lw=0, label=label if k == 0 else None)
+        ax.axvspan(t[a], t[b - 1], color=color or C['ink2'], alpha=alpha, lw=0, label=label if k == 0 else None)
 
 
 def _laps(ax, log):
@@ -436,12 +439,9 @@ def export_replay(seed=0):
         if s.k % 2 == 0:
             frames.append(s.frame())
     w = s.w
-    static = dict(
-        lights=[dict(s=L['s'], heads=L['heads']) for L in w.lights],
-        tunnel=[w.road.point(u, d).round(2).tolist() for u in np.linspace(*w.road.tunnel, 40) for d in (-9.5,)],
-        landmarks=s.est['slam_gps'].landmarks().round(2).tolist(),
-        landmarks_true=w.landmarks.round(2).tolist(),
-        stops=s.stops)
+    static = s.static()
+    static.update(landmarks=s.est['slam_gps'].landmarks().round(2).tolist(),
+                  landmarks_true=w.landmarks.round(2).tolist(), stops=s.stops)
     with open(os.path.join(OUT, 'replay.json'), 'w') as f:
         json.dump(dict(static=static, frames=frames), f, separators=(',', ':'), default=_jsonable)
     keys = ['t', 'x', 'y', 'th', 'v', 's', 'lat', 'gps_ok', 'tunnel', 'lap'] + \

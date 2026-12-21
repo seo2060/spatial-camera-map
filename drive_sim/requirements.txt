@@ -1,4 +1,5 @@
 numpy
+scipy
 matplotlib
 koreanize-matplotlib
 websockets>=13

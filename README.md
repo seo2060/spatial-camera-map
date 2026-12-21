@@ -8,6 +8,10 @@ https://seo2060.github.io/spatial-camera-map/
 
 같은 저장소에 로봇팔 탐구를 더했습니다: 공간 벡터(외적 야코비안)로 6자유도 로봇팔을 분석하고, 서보 하드웨어 제어(5차 궤적, 중력 보상)를 비교하고, 손목 카메라 SLAM(번들 조정)으로 지도와 자기 위치를 구한 뒤, 로봇이 스스로 모은 데이터로 딥러닝 자기 모델을 학습해 목표점에 공구 끝을 1 mm 정확도로 가져다 댑니다. Python(NumPy·SciPy·Matplotlib)으로 실행하고 three.js 뷰어로 봅니다. 보고서와 결과: [`robot_arm/README.md`](robot_arm/README.md), 뷰어: `robot_arm/index.html`.
 
+## 자율주행 SLAM 탐구 (`drive_sim/`)
+
+카메라 랜드마크 EKF-SLAM, LiDAR 점유 격자와 스캔 정합, 입자 필터(AMCL)로 자율주행 차의 위치를 추정합니다. 보행자·빙판·눈부심·GPS 속임·공사 구간·위치 납치 같은 돌발 변수를 물리·통계로 분석합니다. Python 시뮬레이션이 WebSocket 으로 three.js 뷰어(테슬라 FSD 스타일)에 실시간으로 보내고, 서버 없이 실험 결과를 재생할 수도 있습니다. 보고서와 결과: [`drive_sim/README.md`](drive_sim/README.md), 뷰어: `drive_sim/index.html`.
+
 ## 인지 파이프라인
 
 ```

@@ -116,5 +116,60 @@ f = sim.frame()
 need = {'t', 'est', 'true', 'v', 'set', 'limit', 'cars', 'lights', 'gps', 'err', 'nlm', 'map', 'lat', 'loc'}
 check('장면(frame) 형식', need <= set(f), ', '.join(sorted(need - set(f))))
 
+# 10. LiDAR 광선 추적: 앞 10 m 의 벽, 오른쪽 5 m 의 원기둥(반지름 0.5)
+from lidar import Lidar, ScanMatcher
+lid = Lidar(n=360, sigma=0.0, seg_acc=1.0)
+segs = np.array([[10.0, -5.0, 10.0, 5.0]])
+circ = np.array([[0.0, -5.0, 0.5]])
+r_, kind_, _ = lid.scan(0.0, 0.0, 0.0, segs, np.array([0]), circ, np.array([3]), np.array([1]), np.array([2]))
+i0 = int(np.argmin(np.abs(wrap(lid.ang - 0.0))))
+i9 = int(np.argmin(np.abs(wrap(lid.ang + np.pi / 2))))
+check('LiDAR 광선-선분·광선-원 교차 (벡터 외적)', abs(r_[i0] - 10) < 1e-6 and abs(r_[i9] - 4.5) < 1e-6,
+      f'벽 {r_[i0]:.3f} m, 기둥 {r_[i9]:.3f} m')
+
+# 11. 스캔 정합: 실제 주행으로 만든 점유 격자에서, 틀어 놓은 자세를 되찾는다
+ls = Simulation(seed=1, loc='truth', lidar=('lidar',), lane_fusion=True)
+while ls.t < 12:
+    ls.step()
+g = ls.grids['lidar']
+g.refresh()
+ego = ls.ego
+Q, kq = ls.lidar_scan
+Q = Q[(kq == 0) | (kq == 3)]
+true = np.array([ego.x, ego.y, ego.th])
+z = ScanMatcher().match(g, true + [0.5, -0.4, np.radians(1.0)], Q)
+dpos = float(np.hypot(*(z['pose'][:2] - true[:2])))
+check('스캔 정합이 틀어진 자세 (0.64 m, 1°) 를 되찾음', dpos < 0.2 and abs(wrap(z['pose'][2] - true[2])) < np.radians(0.4),
+      f'남은 오차 {dpos:.2f} m, 점수 {z["score"]:.2f}')
+
+# 12. 슈미트 갱신: 이상 상태에서는 바퀴 배율 k 를 바꾸지 않고, 공분산은 대칭·양의 정부호를 유지
+e = EKF(0, 0, 0, est_scale=True, adaptive=True)
+for _ in range(40):
+    e.predict(10.0, 0.0, 0.05)
+e.anom_until = e.t + 5
+k0 = e.X[4]
+e.pose_meas(np.array([e.X[0] + 1.0, e.X[1], 0.0]), np.diag([0.1, 0.1, 1e-3]))
+Pn = e.P[:NP, :NP]
+check('슈미트 갱신: 이상 상태에서 k 고정, P 대칭·양의 정부호', abs(e.X[4] - k0) < 1e-12 and np.allclose(Pn, Pn.T)
+      and np.linalg.eigvalsh(Pn).min() > -1e-12, f'k {k0:.4f} → {e.X[4]:.4f}')
+
+# 13. 제동 물리: 정지 거리 = v·τ + v²/(2μg), 그보다 멀면 충돌 속도 0
+from events import stopping, impact_speed, G
+v = 50 / 3.6
+D = stopping(v, 0.8, 1.0)
+check('정지 거리 공식과 충돌 속도', abs(D - (v + v * v / (2 * 0.8 * G))) < 1e-9 and impact_speed(v, 0.8, 1.0, D + 0.01) == 0
+      and impact_speed(v, 0.3, 1.0, D) > 0, f'50 km/h, μ 0.8, 반응 1 s → {D:.1f} m')
+
+# 14. 입자 필터: 위치 납치 뒤 다시 제자리를 찾는다 (Augmented MCL)
+ks = Simulation(seed=2, loc='truth', pf=True, lane_fusion=True,
+                events=[dict(type='kidnap', t=15.0, dx=40.0, dy=-25.0, targets=['pf'])])
+errs = []
+while ks.t < 45:
+    ks.step()
+    errs.append((ks.t, float(np.hypot(*(ks.est['pf'].pose[:2] - [ks.ego.x, ks.ego.y])))))
+after = [e_ for t_, e_ in errs if 15.2 < t_ < 16]
+late = [e_ for t_, e_ in errs if t_ > 40]
+check('입자 필터 납치 복구', max(after) > 20 and max(late) < 2.0, f'납치 직후 {max(after):.0f} m → 40 초 뒤 {max(late):.2f} m')
+
 print('\n모두 통과' if ok_all else '\n실패가 있음')
 sys.exit(0 if ok_all else 1)

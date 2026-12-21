@@ -16,6 +16,16 @@ def to_world(Q, x, y, th):
     return np.column_stack([x + c * Q[:, 0] - s * Q[:, 1], y + s * Q[:, 0] + c * Q[:, 1]])
 
 
+def _blocked(p, q, segs):
+    """선분 p→q 가 선분들 중 하나와 만나는가 (2차원 외적의 부호로 판정)."""
+    A, B = segs[:, :2], segs[:, 2:]
+    def cr(o, a, b):
+        return (a[..., 0] - o[..., 0]) * (b[..., 1] - o[..., 1]) - (a[..., 1] - o[..., 1]) * (b[..., 0] - o[..., 0])
+    d1, d2 = cr(A, B, p[None]), cr(A, B, q[None])
+    d3, d4 = cr(p[None], q[None], A), cr(p[None], q[None], B)
+    return bool(np.any((d1 * d2 < 0) & (d3 * d4 < 0)))
+
+
 class Sensors:
     def __init__(self, world, seed=0, gps_sigma=2.0, gyro_bias_deg=0.15, odo_scale=0.012,
                  lm_range=40.0, clutter=0.3, miss=0.1):
@@ -29,17 +39,21 @@ class Sensors:
         self.gps_enabled = True
 
     # ---------- 고유 감각 (오도메트리) ----------
-    def odometry(self, v, omega):
+    def odometry(self, v, omega, slip=0.0):
+        """slip: 빙판에서 바퀴가 헛도는 비율 (바퀴 속도계가 실제보다 크게 읽는다)."""
         r = self.rng
-        return v * (1 + self.odo_scale) + r.normal(0, 0.05), omega + self.gyro_bias + r.normal(0, np.radians(0.3))
+        return (v * (1 + self.odo_scale) * (1 + slip) + r.normal(0, 0.05 + 0.3 * slip),
+                omega + self.gyro_bias + r.normal(0, np.radians(0.3)))
 
     # ---------- GPS (1 Hz, 터널에서 끊김) ----------
-    def gps(self, x, y, s):
+    def gps(self, x, y, s, offset=None):
+        """offset: GPS 속임 신호가 더한 가짜 이동 (m)."""
         self.gps_bias += self.rng.normal(0, 0.15, 2)          # 천천히 변하는 오차 (다중 경로)
         self.gps_bias *= 0.98
         if not self.gps_enabled or self.w.road.in_tunnel(s):
             return None
-        return np.array([x, y]) + self.gps_bias + self.rng.normal(0, self.gps_sigma, 2)
+        z = np.array([x, y]) + self.gps_bias + self.rng.normal(0, self.gps_sigma, 2)
+        return z if offset is None else z + offset
 
     # ---------- 차선 인지의 요약: 차로 안 옆 위치와 차선에 대한 각도 (10 Hz) ----------
     def lane_offset(self, x, y, th, s_hint):
@@ -96,6 +110,24 @@ class Sensors:
                 q = q + self.rng.normal(0, 0.15 + 0.004 * dist, 2)
                 out.append(dict(id=c.id, x=q[0], y=q[1], yaw=ch - th + self.rng.normal(0, 0.03),
                                 fwd=c.fwd))
+        return out
+
+    # ---------- 보행자·라바콘 인지 (카메라): 가리개 뒤는 못 본다 ----------
+    def objects(self, x, y, th, items, occluders):
+        """items: [(종류, 번호, wx, wy)]. 시야 ±60°, 60 m. 차에서 물체까지 선분이 가리개와 만나면 안 보임."""
+        out = []
+        p = np.array([x, y])
+        for kind, oid, wx, wy in items:
+            q = to_vehicle(np.array([[wx, wy]]), x, y, th)[0]
+            dist = np.hypot(*q)
+            if dist > 60 or q[0] < 1 or abs(np.arctan2(q[1], q[0])) > np.radians(60):
+                continue
+            if len(occluders) and _blocked(p, np.array([wx, wy]), occluders):
+                continue
+            if self.rng.random() < 0.08:                      # 놓침
+                continue
+            q = q + self.rng.normal(0, 0.1 + 0.005 * dist, 2)
+            out.append(dict(kind=kind, id=oid, x=q[0], y=q[1]))
         return out
 
     # ---------- 신호 색, 속도 표지판 ----------

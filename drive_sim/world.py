@@ -9,6 +9,7 @@ import numpy as np
 LANE_W = 3.5
 LANES = {0: -1.75, 1: -5.25, 2: 1.75, 3: 5.25}   # 차로 중심의 d. 0, 1: 우리 방향, 2, 3: 반대 방향
 EDGE_D = 7.0
+TUNNEL_D = 10.5      # 터널 벽의 |d|
 DASH, GAP = 3.0, 5.0
 
 
@@ -30,12 +31,12 @@ class Road:
         self.ss = np.arange(0, self.L, 0.25)
         P = np.array([self.pose(s) for s in self.ss])
         self.sx, self.sy, self.sh = P[:, 0], P[:, 1], P[:, 2]
-        # 교차로: 네 직선 구간의 가운데 (바깥쪽 = 우리 방향 오른쪽으로 옆길)
-        self.junctions = [float(self.starts[i] + segs[i][3] / 2) for i in (0, 2, 4, 6)]
+        # 교차로: 터널이 있는 위쪽을 뺀 세 직선 구간의 가운데 (바깥쪽 = 우리 방향 오른쪽으로 옆길)
+        self.junctions = [float(self.starts[i] + segs[i][3] / 2) for i in (0, 2, 6)]
         # 속도 제한: 오른쪽 직선 전체가 어린이 보호구역(30 km/h), 나머지 50 km/h
         self.zone30 = (float(self.starts[2]), float(self.starts[2] + segs[2][3]))
-        # 터널(GPS 끊김): 위쪽 직선의 가운데 180 m
-        self.tunnel = (float(self.starts[4] + 60), float(self.starts[4] + 240))
+        # 터널(GPS 끊김): 위쪽 직선의 가운데 200 m
+        self.tunnel = (float(self.starts[4] + 50), float(self.starts[4] + 250))
 
     @staticmethod
     def _arc_end(x, y, h, u, k):
@@ -137,9 +138,13 @@ class World:
         self.marks = np.vstack(mk)
         # ---- 랜드마크 (가로등 기둥, 신호등 기둥, 표지판) ----
         lm, cls = [], []
+        t0, t1 = rd.tunnel
         for side in (-1, 1):
             s = rng.uniform(0, pole_spacing)
             while s < rd.L:
+                if t0 - 5 < s % rd.L < t1 + 5:               # 터널 안에는 기둥이 없다
+                    s += pole_spacing
+                    continue
                 if not (side < 0 and rd.near_junction(s, mouth + 2)):
                     lm.append(rd.point(s, side * rng.uniform(8.5, 10.0)))
                     cls.append(0)
@@ -151,6 +156,9 @@ class World:
             heads = [rd.point(sj + 12, d) for d in (-1.75, -3.5, -5.25)]
             self.lights.append(dict(s=sj, stop_s=sj - 10, pole=len(lm) - 1, heads=[h.tolist() for h in heads],
                                     offset=float(rng.uniform(0, sum(self.CYCLE)))))
+        for s in np.arange(t0 + 25, t1 - 10, 50.0):          # 터널 비상 대피 표지 (오른쪽 벽, 50 m 마다)
+            lm.append(rd.point(s, -TUNNEL_D + 0.3))
+            cls.append(0)
         self.signs = []
         z0, z1 = rd.zone30
         for s, lim in ((z0 - 25, 30), (z1 - 5, 50)):
@@ -159,6 +167,34 @@ class World:
             self.signs.append(dict(s=s, limit=lim, lm=len(lm) - 1))
         self.landmarks = np.array(lm)
         self.lm_cls = np.array(cls)
+        self.n_static_lm = len(lm)
+        # ---- LiDAR 가 보는 벽: 터널 벽, 길가 건물 (선분 x1 y1 x2 y2) ----
+        self.walls = self._walls(rng, mouth)
+
+    def _walls(self, rng, mouth):
+        rd = self.road
+        W = []
+        t0, t1 = rd.tunnel
+        for side in (-1, 1):                                    # 터널 벽: 매끈한 평행 벽 (복도)
+            S = np.arange(t0, t1 + 0.1, 4.0)
+            P = rd.points(S, side * TUNNEL_D)
+            W += [np.r_[P[i], P[i + 1]] for i in range(len(P) - 1)]
+        for i in (0, 2, 4, 6):                                  # 곧은 길 양쪽 건물 (터널, 옆길 입구 제외)
+            a, length = rd.starts[i], rd.segs[i][3]
+            for side in (-1, 1):
+                s = a + rng.uniform(5, 20)
+                while s < a + length - 15:
+                    ln = rng.uniform(12, 35)
+                    e = min(s + ln, a + length - 5)
+                    bad = (t0 - 10 < e and s < t1 + 10) or (side < 0 and any(
+                        s - mouth - 5 < j < e + mouth + 5 for j in rd.junctions))
+                    if not bad:
+                        d0 = side * rng.uniform(14, 24)
+                        depth = side * rng.uniform(8, 15)
+                        c = rd.points(np.array([s, e, e, s]), np.array([d0, d0, d0 + depth, d0 + depth]))
+                        W += [np.r_[c[k], c[(k + 1) % 4]] for k in range(4)]
+                    s = e + rng.uniform(6, 25)
+        return np.array(W)
 
     # 신호 주기: 초록 18 s, 노랑 3 s, 빨강 22 s
     CYCLE = (18.0, 3.0, 22.0)
