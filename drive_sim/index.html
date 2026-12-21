@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>자율주행 SLAM 시뮬레이터</title>
+<style>
+:root{color-scheme:dark;--bg:#07090d;--panel:rgba(22,25,31,.82);--line:rgba(255,255,255,.10);--ink:#eef1f5;--dim:#8c96a4;
+  --blue:#2f7bff;--red:#ff3b30;--orange:#ff6a1a;--sl:env(safe-area-inset-left,0px);--sr:env(safe-area-inset-right,0px)}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);overflow:hidden;
+  font:14px/1.4 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;-webkit-user-select:none;user-select:none}
+#gl{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#hud{position:fixed;top:14px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:26px;pointer-events:none}
+#maxc{width:62px;height:62px;border-radius:50%;border:3px solid var(--blue);display:flex;flex-direction:column;align-items:center;justify-content:center;
+  pointer-events:auto;cursor:pointer;background:rgba(0,0,0,.35)}
+#maxc small{font-size:10px;font-weight:700;letter-spacing:.5px}#maxc b{font-size:24px;line-height:1}
+#spd{text-align:center}#spd b{display:block;font:700 64px/1 -apple-system,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+#spd span{color:var(--dim);font-size:15px}
+#ap{width:56px;height:56px;border-radius:50%;background:var(--blue);display:flex;align-items:center;justify-content:center;transition:background .3s}
+#ap.off{background:#3a3f48}
+#limit{position:fixed;top:120px;left:calc(50% - 250px);width:58px;height:58px;border-radius:50%;background:#fff;border:6px solid #e0211b;
+  color:#111;display:flex;align-items:center;justify-content:center;font:800 22px/1 system-ui,sans-serif;pointer-events:none}
+#limit.school::after{content:"어린이";position:absolute;top:62px;font-size:11px;color:#ffd23f;font-weight:700}
+.panel{position:fixed;background:var(--panel);border:1px solid var(--line);border-radius:14px;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+#mini{top:12px;left:calc(12px + var(--sl));width:250px;height:250px;overflow:hidden;padding:0}
+#mini canvas{width:100%;height:100%;display:block}
+#mini .cap{position:absolute;left:10px;top:8px;font-size:11.5px;color:var(--dim)}
+#turn{top:274px;left:calc(12px + var(--sl));width:250px;padding:12px 14px}
+#turn .big{font-size:20px;font-weight:700;display:flex;align-items:center;gap:10px}
+#turn .arrows{display:flex;gap:10px;margin-top:6px;font-size:22px;color:#dfe3e8}
+#turn .arrows span.me{color:#fff;text-shadow:0 0 6px #fff}
+#turn dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:10px 0 0;font-size:12.5px}
+#turn dt{color:var(--dim)}#turn dd{margin:0;font-variant-numeric:tabular-nums}
+#graph{top:12px;right:calc(12px + var(--sr));width:300px;padding:10px 12px}
+#graph h3{margin:0 0 4px;font-size:12.5px;color:var(--dim);font-weight:600}
+#graph canvas{width:100%;height:150px;display:block}
+#legend{display:grid;grid-template-columns:auto 1fr auto;gap:2px 8px;font-size:12px;margin-top:6px}
+#legend i{width:10px;height:3px;border-radius:2px;display:inline-block;margin-top:7px}
+#legend b{font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
+#ctrl{bottom:12px;left:50%;transform:translateX(-50%);padding:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:center;width:max-content;max-width:calc(100vw - 24px)}
+button,select{font:inherit;font-size:13px;color:var(--ink);background:rgba(255,255,255,.07);border:1px solid var(--line);border-radius:10px;min-height:38px;padding:0 12px;cursor:pointer}
+button.on{background:#fff;color:#0b0d10}
+button:focus-visible,select:focus-visible{outline:2px solid #fff;outline-offset:2px}
+input[type=range]{width:220px}
+#mode{font-size:12px;color:var(--dim);padding:0 6px}
+#toast{position:fixed;top:92px;left:50%;transform:translateX(-50%);font-size:13px;color:#ffd23f;pointer-events:none}
+@media(max-width:900px){#graph{display:none}#limit{left:calc(50% - 170px)}#turn{display:none}#mini{width:170px;height:170px}}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="hud">
+  <div id="maxc" title="최고 속도 (누르면 +10, 길게 누르면 -10)"><small>MAX</small><b id="maxv">50</b></div>
+  <div id="spd"><b id="spv">0</b><span>km/h</span></div>
+  <div id="ap" title="자율주행 중"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><path d="M3.5 10.5c5-2 12-2 17 0M12 13v8M12 13l-7 4M12 13l7 4"/></svg></div>
+</div>
+<div id="limit">50</div>
+<div id="toast"></div>
+<section id="mini" class="panel"><canvas id="mc" width="500" height="500"></canvas><div class="cap">SLAM 지도 (위가 진행 방향)</div></section>
+<section id="turn" class="panel">
+  <div class="big"><span>↑</span><span id="instr">직진</span></div>
+  <div class="arrows"><span>↑</span><span class="me">↑</span><span style="opacity:.35">↓</span><span style="opacity:.35">↓</span></div>
+  <dl>
+    <dt>다음 신호</dt><dd id="nl">-</dd>
+    <dt>위치 추정</dt><dd id="loc">-</dd>
+    <dt>GPS</dt><dd id="gps">-</dd>
+    <dt>차선 측정</dt><dd id="lanef">-</dd>
+    <dt>SLAM 랜드마크</dt><dd id="nlm">-</dd>
+    <dt>차로 중심 오차</dt><dd id="lat">-</dd>
+  </dl>
+</section>
+<section id="graph" class="panel">
+  <h3>위치 오차 (최근 60초, m, 로그)</h3>
+  <canvas id="gc" width="600" height="300"></canvas>
+  <div id="legend"></div>
+</section>
+<section id="ctrl" class="panel">
+  <span id="mode">연결 중…</span>
+  <button id="bPlay">일시정지</button>
+  <input id="seek" type="range" min="0" max="1000" value="0" aria-label="재생 위치" hidden>
+  <select id="sel" aria-label="운전에 쓰는 위치 추정" hidden>
+    <option value="slam_gps">EKF-SLAM + GPS</option><option value="slam">EKF-SLAM</option>
+    <option value="gps">GPS + 오도메트리</option><option value="odom">추측 항법</option>
+  </select>
+  <button id="bGps" hidden>GPS 끄기</button>
+  <button id="bLane" hidden>차선 측정 끄기</button>
+  <button id="bSpeed">1×</button>
+  <button id="bTrue">참 위치</button>
+  <button id="bView">시점</button>
+</section>
+<script src="../lib/three.min.js"></script>
+<script>
+'use strict';
+const T = THREE;
+const W = (x, y, z = 0) => new T.Vector3(x, z, -y);           // 세계 (x 동, y 북, z 위) → three.js
+const LOCN = { slam_gps: 'EKF-SLAM + GPS', slam: 'EKF-SLAM', gps: 'GPS + 오도메트리', odom: '추측 항법', truth: '참값' };
+const ECOL = { odom: '#ec4647', gps: '#f2a600', slam: '#00b894', slam_gps: '#2f7bff' };
+const $ = id => document.getElementById(id);
+
+/* ---------------- 3D 장면 ---------------- */
+const canvas = $('gl');
+const renderer = new T.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new T.Scene();
+scene.background = new T.Color(0x07090d);
+scene.fog = new T.Fog(0x07090d, 70, 190);
+const cam = new T.PerspectiveCamera(52, 1, 0.1, 600);
+scene.add(new T.HemisphereLight(0xbfd4ff, 0x101015, 0.75));
+const key = new T.DirectionalLight(0xffffff, 0.9); key.position.set(-30, 60, 20); scene.add(key);
+function resize() { renderer.setSize(innerWidth, innerHeight, false); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+
+function glowTex(inner, outer) {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d'), r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  r.addColorStop(0, inner); r.addColorStop(0.35, inner); r.addColorStop(1, outer);
+  g.fillStyle = r; g.fillRect(0, 0, 64, 64);
+  return new T.CanvasTexture(c);
+}
+const DOT = glowTex('rgba(255,255,255,1)', 'rgba(255,255,255,0)');
+
+/* 지도 점: 흰 차선 / 주황 도로 경계 / 보라 반대 차선 / 흰 중앙선 / 흰 정지선 */
+const CLS_COL = [[1, 1, 1], [1, 0.36, 0.08], [0.62, 0.36, 1], [0.92, 0.92, 0.92], [1, 1, 1]];
+function makeCloud(size, cap) {
+  const g = new T.BufferGeometry();
+  g.setAttribute('position', new T.BufferAttribute(new Float32Array(cap * 3), 3));
+  g.setAttribute('color', new T.BufferAttribute(new Float32Array(cap * 3), 3));
+  g.setDrawRange(0, 0);
+  const m = new T.PointsMaterial({ size, map: DOT, vertexColors: true, transparent: true, depthWrite: false,
+    blending: T.AdditiveBlending, sizeAttenuation: true });
+  const p = new T.Points(g, m); p.frustumCulled = false; scene.add(p);
+  return { p, g, n: 0, cap };
+}
+const dots = makeCloud(0.42, 80000), edges = makeCloud(0.75, 40000);
+function addMapPoint(x, y, c) {
+  const cl = c === 1 ? edges : dots;
+  if (cl.n >= cl.cap) return;
+  const i = cl.n++, pos = cl.g.attributes.position.array, col = cl.g.attributes.color.array, k = CLS_COL[c] || CLS_COL[0];
+  pos[3 * i] = x; pos[3 * i + 1] = 0.03; pos[3 * i + 2] = -y;
+  const f = c === 1 ? 1 : 0.85;
+  col[3 * i] = k[0] * f; col[3 * i + 1] = k[1] * f; col[3 * i + 2] = k[2] * f;
+}
+function commitMap() {
+  for (const cl of [dots, edges]) {
+    cl.g.setDrawRange(0, cl.n);
+    cl.g.attributes.position.needsUpdate = true; cl.g.attributes.color.needsUpdate = true;
+  }
+}
+function clearMap() { dots.n = edges.n = 0; commitMap(); mini.clear(); }
+
+/* 차 모형 (상자 몇 개로) */
+function carModel(body, glass) {
+  const g = new T.Group();
+  const mb = new T.MeshStandardMaterial({ color: body, metalness: 0.5, roughness: 0.35 });
+  const mg = new T.MeshStandardMaterial({ color: glass, metalness: 0.6, roughness: 0.2 });
+  const b1 = new T.Mesh(new T.BoxGeometry(4.6, 0.72, 1.86), mb); b1.position.y = 0.62; g.add(b1);
+  const b2 = new T.Mesh(new T.BoxGeometry(2.5, 0.55, 1.6), mg); b2.position.set(-0.25, 1.24, 0); g.add(b2);
+  const b3 = new T.Mesh(new T.BoxGeometry(1.0, 0.25, 1.8), mb); b3.position.set(1.9, 0.9, 0); g.add(b3);
+  const mw = new T.MeshStandardMaterial({ color: 0x111215, roughness: 0.8 });
+  g.wheels = [];
+  for (const [x, z] of [[1.45, 0.9], [1.45, -0.9], [-1.45, 0.9], [-1.45, -0.9]]) {
+    const w = new T.Mesh(new T.CylinderGeometry(0.36, 0.36, 0.26, 18), mw);
+    w.rotation.x = Math.PI / 2; w.position.set(x, 0.36, z);
+    const p = new T.Group(); p.position.copy(w.position); w.position.set(0, 0, 0); p.add(w); g.add(p); g.wheels.push(p);
+  }
+  return g;
+}
+function boxFrame(L, H, Wd, th, color) {   // 굵은 테두리 상자 (모서리 12개)
+  const g = new T.Group(), m = new T.MeshBasicMaterial({ color });
+  const E = [[L, th, th, 0, 0, 1], [L, th, th, 0, 0, -1], [L, th, th, 0, 1, 1], [L, th, th, 0, 1, -1],
+    [th, th, Wd, 1, 0, 0], [th, th, Wd, -1, 0, 0], [th, th, Wd, 1, 1, 0], [th, th, Wd, -1, 1, 0],
+    [th, H, th, 1, 0.5, 1], [th, H, th, 1, 0.5, -1], [th, H, th, -1, 0.5, 1], [th, H, th, -1, 0.5, -1]];
+  for (const [a, b, c, sx, sy, sz] of E) {
+    const e = new T.Mesh(new T.BoxGeometry(a, b, c), m);
+    e.position.set(sx * L / 2, sy * H, sz * Wd / 2); g.add(e);
+  }
+  g.mat = m;
+  return g;
+}
+const ego = carModel(0xc81e24, 0x2a0d10); scene.add(ego);
+const glow = new T.Mesh(new T.CircleGeometry(4.2, 40), new T.MeshBasicMaterial({ map: glowTex('rgba(255,255,255,.55)', 'rgba(255,255,255,0)'),
+  transparent: true, depthWrite: false, blending: T.AdditiveBlending }));
+glow.rotation.x = -Math.PI / 2; glow.position.y = 0.02; ego.add(glow);
+const ghost = boxFrame(4.7, 1.5, 1.9, 0.04, 0xffffff); ghost.visible = false; scene.add(ghost);
+
+const carObjs = new Map();
+function getCar(id) {
+  let o = carObjs.get(id);
+  if (!o) {
+    o = carModel(0x8c949e, 0x1a1d22);
+    o.frame = boxFrame(4.9, 1.65, 2.05, 0.07, 0x7a4dff); o.frame.position.y = 0.0; o.add(o.frame);
+    scene.add(o); carObjs.set(id, o);
+  }
+  return o;
+}
+
+/* 신호등 */
+const lightObjs = [];
+const LCOL = { red: 0xff2a1f, yellow: 0xffc21a, green: 0x1fe07a };
+function makeLight() {
+  const g = new T.Group();
+  const house = new T.Mesh(new T.BoxGeometry(0.45, 1.25, 0.45), new T.MeshStandardMaterial({ color: 0x23262c }));
+  house.position.y = 5.6; g.add(house);
+  const bulb = new T.Mesh(new T.SphereGeometry(0.17, 14, 10), new T.MeshBasicMaterial({ color: 0xff2a1f }));
+  bulb.position.set(-0.24, 5.6, 0); g.add(bulb);
+  const halo = new T.Sprite(new T.SpriteMaterial({ map: DOT, color: 0xff2a1f, transparent: true, depthWrite: false, blending: T.AdditiveBlending }));
+  halo.scale.set(1.6, 1.6, 1); halo.position.set(-0.3, 5.6, 0); g.add(halo);
+  g.bulb = bulb; g.halo = halo; scene.add(g); return g;
+}
+for (let i = 0; i < 3; i++) lightObjs.push(makeLight());
+
+/* ---------------- 미니맵 (SLAM 지도) ---------------- */
+const mini = {
+  off: document.createElement('canvas'), S: 1.6, ox: 280, oy: 230, trail: [],
+  init() { this.off.width = 900; this.off.height = 740; this.g = this.off.getContext('2d'); this.clear(); },
+  clear() { this.g && this.g.clearRect(0, 0, 900, 740); this.trail = []; },
+  add(x, y, c) {
+    const g = this.g, u = (x + this.ox) * this.S, v = (this.oy - y) * this.S;
+    g.fillStyle = c === 1 ? '#ff6a1a' : (c === 2 ? '#7d5cff' : '#9aa3ad');
+    g.fillRect(u, v, 1.4, 1.4);
+  },
+  draw(est) {
+    const cv = $('mc'), g = cv.getContext('2d'), Wc = cv.width, z = 1.9;
+    g.fillStyle = '#0d1015'; g.fillRect(0, 0, Wc, Wc);
+    g.save(); g.translate(Wc / 2, Wc * 0.62); g.rotate(est[2] - Math.PI / 2); g.scale(z / this.S, z / this.S);
+    g.translate(-(est[0] + this.ox) * this.S, -(this.oy - est[1]) * this.S);
+    g.drawImage(this.off, 0, 0);
+    g.strokeStyle = '#2f7bff'; g.lineWidth = 3 * this.S / z; g.beginPath();
+    this.trail.forEach((p, i) => { const u = (p[0] + this.ox) * this.S, v = (this.oy - p[1]) * this.S; i ? g.lineTo(u, v) : g.moveTo(u, v); });
+    g.stroke(); g.restore();
+    g.fillStyle = '#ff3b30'; g.beginPath(); g.moveTo(Wc / 2, Wc * 0.62 - 16); g.lineTo(Wc / 2 - 11, Wc * 0.62 + 12); g.lineTo(Wc / 2 + 11, Wc * 0.62 + 12); g.fill();
+  },
+};
+mini.init();
+
+/* ---------------- 오차 그래프 ---------------- */
+const hist = [];
+function drawGraph(tNow) {
+  const cv = $('gc'), g = cv.getContext('2d'), Wc = cv.width, Hc = cv.height;
+  g.clearRect(0, 0, Wc, Hc);
+  const lo = Math.log10(0.03), hi = Math.log10(300), yOf = v => Hc - 18 - (Math.log10(Math.max(v, 0.03)) - lo) / (hi - lo) * (Hc - 30);
+  g.font = '20px system-ui'; g.fillStyle = '#8c96a4'; g.strokeStyle = 'rgba(255,255,255,.08)'; g.lineWidth = 1;
+  for (const v of [0.1, 1, 10, 100]) { const y = yOf(v); g.beginPath(); g.moveTo(40, y); g.lineTo(Wc, y); g.stroke(); g.fillText(v >= 1 ? v : v.toFixed(1), 2, y + 6); }
+  const t0 = tNow - 60, xOf = t => 40 + (t - t0) / 60 * (Wc - 44);
+  for (const k of ['odom', 'gps', 'slam', 'slam_gps']) {
+    g.strokeStyle = ECOL[k]; g.lineWidth = 3; g.beginPath(); let first = true;
+    for (const h of hist) { if (h.t < t0) continue; const x = xOf(h.t), y = yOf(h.err[k]); first ? g.moveTo(x, y) : g.lineTo(x, y); first = false; }
+    g.stroke();
+  }
+}
+const legend = $('legend');
+legend.innerHTML = ['odom', 'gps', 'slam', 'slam_gps'].map(k => `<i style="background:${ECOL[k]}"></i><span>${LOCN[k]}</span><b id="e_${k}">-</b>`).join('');
+
+/* ---------------- 상태와 보간 ---------------- */
+let prev = null, cur = null, curAt = 0;
+const lerp = (a, b, u) => a + (b - a) * u;
+const lerpA = (a, b, u) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * u;
+let showTrue = false, camMode = 0;
+const camPos = new T.Vector3(), camLook = new T.Vector3(); let camInit = false;
+
+function applyFrameData(f) {      // 지도·미니맵·그래프·HUD (보간 없이)
+  if (f.map) { for (const [x, y, c] of f.map) { addMapPoint(x, y, c); mini.add(x, y, c); } commitMap(); }
+  mini.trail.push(f.est); if (mini.trail.length > 3000) mini.trail.shift();
+  hist.push({ t: f.t, err: f.err }); while (hist.length && hist[0].t < f.t - 70) hist.shift();
+  $('spv').textContent = Math.round(f.v);
+  $('maxv').textContent = Math.round(f.set);
+  $('limit').textContent = Math.round(f.limit); $('limit').classList.toggle('school', f.limit <= 30);
+  const L = f.lights && f.lights[0];
+  $('nl').textContent = L ? `${L.d} m · ${{ red: '빨강', yellow: '노랑', green: '초록' }[L.state]}` : '-';
+  $('instr').textContent = L && L.state !== 'green' && L.d < 60 ? '신호 정지' : '직진';
+  $('loc').textContent = LOCN[f.loc] || f.loc;
+  $('gps').textContent = f.gps ? '수신' : (f.tunnel ? '끊김 (터널)' : '끊김');
+  $('nlm').textContent = `${f.nlm}개`;
+  $('lanef').textContent = f.lane === false ? '끔' : '사용';
+  if (live && (f.lane !== false) !== laneOn) { laneOn = f.lane !== false; $('bLane').textContent = laneOn ? '차선 측정 끄기' : '차선 측정 켜기'; $('bLane').classList.toggle('on', !laneOn); }
+  $('lat').textContent = `${f.lat >= 0 ? '+' : ''}${f.lat.toFixed(2)} m`;
+  for (const k of Object.keys(f.err)) { const e = $('e_' + k); if (e) e.textContent = f.err[k] < 10 ? f.err[k].toFixed(2) + ' m' : f.err[k].toFixed(0) + ' m'; }
+  $('ap').classList.toggle('off', f.v < 0.5 && !(L && L.state !== 'green'));
+}
+
+function render(u) {
+  if (!cur) return;
+  const a = prev || cur;
+  const ex = lerp(a.est[0], cur.est[0], u), ey = lerp(a.est[1], cur.est[1], u), eth = lerpA(a.est[2], cur.est[2], u);
+  ego.position.copy(W(ex, ey)); ego.rotation.y = eth;
+  ego.wheels[0].rotation.y = ego.wheels[1].rotation.y = cur.steer;
+  // 참 위치 (분석용)
+  ghost.visible = showTrue;
+  if (showTrue) { ghost.position.copy(W(lerp(a.true[0], cur.true[0], u), lerp(a.true[1], cur.true[1], u))); ghost.rotation.y = lerpA(a.true[2], cur.true[2], u); }
+  // 다른 차
+  const seen = new Set(), pm = new Map((a.cars || []).map(c => [c[0], c]));
+  for (const c of cur.cars) {
+    const p = pm.get(c[0]) || c, o = getCar(c[0]); seen.add(c[0]);
+    o.visible = true; o.position.copy(W(lerp(p[1], c[1], u), lerp(p[2], c[2], u))); o.rotation.y = lerpA(p[3], c[3], u);
+    o.frame.mat.color.setHex(c[4] ? 0x2f7bff : 0x7a4dff);
+  }
+  for (const [id, o] of carObjs) if (!seen.has(id)) o.visible = false;
+  // 신호등
+  const L = cur.lights && cur.lights[0];
+  lightObjs.forEach((g, i) => {
+    g.visible = !!(L && L.heads[i]);
+    if (!g.visible) return;
+    g.position.copy(W(L.heads[i][0], L.heads[i][1])); g.rotation.y = eth;
+    const col = LCOL[L.state]; g.bulb.material.color.setHex(col); g.halo.material.color.setHex(col);
+    g.bulb.position.y = g.halo.position.y = 5.6 + (L.state === 'red' ? 0.38 : L.state === 'green' ? -0.38 : 0);
+  });
+  // 추적 카메라: 차 뒤 위에서 앞쪽을 본다
+  const back = camMode ? 6 : 15, up = camMode ? 40 : 7.5, ahead = camMode ? 12 : 22;
+  const f = new T.Vector3(Math.cos(eth), 0, -Math.sin(eth));
+  const wantPos = ego.position.clone().addScaledVector(f, -back).add(new T.Vector3(0, up, 0));
+  const wantLook = ego.position.clone().addScaledVector(f, ahead);
+  if (!camInit) { camPos.copy(wantPos); camLook.copy(wantLook); camInit = true; }
+  camPos.lerp(wantPos, 0.12); camLook.lerp(wantLook, 0.15);
+  cam.position.copy(camPos); cam.lookAt(camLook);
+  renderer.render(scene, cam);
+  mini.draw([ex, ey, eth]);
+  drawGraph(lerp(a.t, cur.t, u));
+}
+
+/* ---------------- 실시간 모드 (Python 과 WebSocket 연결) ---------------- */
+let ws = null, live = false, paused = false;
+function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+function toast(s) { $('toast').textContent = s; clearTimeout(toast.h); toast.h = setTimeout(() => $('toast').textContent = '', 2500); }
+function tryLive() {
+  return new Promise(res => {
+    const q = new URLSearchParams(location.search);
+    if (q.has('replay')) return res(false);
+    const host = q.get('ws') || `${location.hostname || 'localhost'}:8770`;
+    if (!q.has('ws') && !/^(localhost|127\.|192\.168\.|10\.)/.test(location.hostname || 'localhost')) return res(false);
+    let done = false;
+    try { ws = new WebSocket(`ws://${host}`); } catch (e) { return res(false); }
+    const t = setTimeout(() => { if (!done) { done = true; ws.close(); res(false); } }, 1500);
+    ws.onopen = () => { if (!done) { done = true; clearTimeout(t); res(true); } };
+    ws.onerror = () => { if (!done) { done = true; clearTimeout(t); res(false); } };
+  });
+}
+function startLive() {
+  live = true;
+  $('mode').textContent = 'Python 실시간 연결';
+  $('sel').hidden = false; $('bGps').hidden = false; $('bLane').hidden = false;
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'reset') { clearMap(); hist.length = 0; prev = cur = null; camInit = false; return; }
+    if (m.type !== 'frame') return;
+    prev = cur; cur = m; curAt = performance.now();
+    applyFrameData(m);
+    $('sel').value = m.loc;
+  };
+  ws.onclose = () => { $('mode').textContent = '연결 끊김 — python3 server.py 를 다시 실행하세요'; };
+  (function loop() { requestAnimationFrame(loop); render(Math.min(1, (performance.now() - curAt) / 100)); })();
+}
+
+/* ---------------- 재생 모드 (GitHub Pages: Python 실험 결과를 재생) ---------------- */
+let R = null, rt = 0, rate = 1, lastNow = 0, shown = -1;
+async function startReplay() {
+  $('mode').textContent = '실험 결과 재생 (Python 없이)';
+  $('seek').hidden = false;
+  const r = await fetch('results/replay.json'); R = await r.json();
+  R.cum = []; let n = 0; R.frames.forEach(f => { n += (f.map || []).length; R.cum.push(n); });
+  rt = R.frames[0].t; lastNow = performance.now();
+  (function loop(now) {
+    requestAnimationFrame(loop);
+    const dt = (now - lastNow) / 1000; lastNow = now;
+    if (!paused) rt += dt * rate;
+    const F = R.frames, t0 = F[0].t, i = Math.min(F.length - 1, Math.max(0, Math.floor((rt - t0) / 0.1)));
+    if (rt > F[F.length - 1].t) rt = t0, seekTo(0);
+    if (i !== shown) {
+      if (i < shown) seekTo(i);
+      for (let k = shown + 1; k <= i; k++) applyFrameData(F[k]);
+      shown = i;
+      $('seek').value = Math.round(i / (F.length - 1) * 1000);
+    }
+    prev = F[Math.max(0, i)]; cur = F[Math.min(F.length - 1, i + 1)];
+    render(Math.min(1, Math.max(0, (rt - prev.t) / 0.1)));
+  })(performance.now());
+}
+function seekTo(i) {       // 뒤로 감기: 지도를 처음부터 다시 쌓는다
+  clearMap(); hist.length = 0; camInit = false;
+  const F = R.frames;
+  for (let k = 0; k <= i; k++) {
+    for (const [x, y, c] of (F[k].map || [])) { addMapPoint(x, y, c); mini.add(x, y, c); }
+    mini.trail.push(F[k].est); hist.push({ t: F[k].t, err: F[k].err });
+  }
+  commitMap(); applyFrameData(Object.assign({}, F[i], { map: null })); shown = i; rt = F[i].t;
+}
+
+/* ---------------- 조작 ---------------- */
+$('bPlay').onclick = () => { paused = !paused; $('bPlay').textContent = paused ? '재생' : '일시정지'; if (live) send({ cmd: 'pause' }); };
+$('seek').oninput = e => { if (R) seekTo(Math.round(e.target.value / 1000 * (R.frames.length - 1))); };
+const RATES = [1, 2, 4, 0.5];
+$('bSpeed').onclick = () => { const r = RATES[(RATES.indexOf(rate) + 1) % RATES.length]; rate = r; $('bSpeed').textContent = r + '×'; if (live) send({ cmd: 'speed', v: r }); };
+$('bTrue').onclick = () => { showTrue = !showTrue; $('bTrue').classList.toggle('on', showTrue); };
+$('bView').onclick = () => { camMode = 1 - camMode; $('bView').classList.toggle('on', !!camMode); };
+$('sel').onchange = e => { send({ cmd: 'loc', v: e.target.value }); toast(`운전에 쓰는 위치 추정: ${LOCN[e.target.value]}`); };
+let laneOn = true, gpsOn = true;
+$('bLane').onclick = () => { laneOn = !laneOn; send({ cmd: 'lane', v: laneOn }); $('bLane').textContent = laneOn ? '차선 측정 끄기' : '차선 측정 켜기'; $('bLane').classList.toggle('on', !laneOn); toast(laneOn ? '카메라 차선 측정을 위치 추정에 씁니다' : '차선 측정 없이 위치 추정만으로 운전합니다'); };
+$('bGps').onclick = () => { gpsOn = !gpsOn; send({ cmd: 'gps', v: gpsOn }); $('bGps').textContent = gpsOn ? 'GPS 끄기' : 'GPS 켜기'; $('bGps').classList.toggle('on', !gpsOn); };
+let pressT = 0;
+$('maxc').onpointerdown = () => { pressT = performance.now(); };
+$('maxc').onpointerup = () => {
+  if (!live || !cur) { toast('최고 속도는 실시간 모드(python3 server.py)에서 바꿀 수 있습니다'); return; }
+  const d = performance.now() - pressT > 500 ? -10 : 10;
+  send({ cmd: 'set', v: cur.set + d });
+};
+
+tryLive().then(ok => ok ? startLive() : startReplay()).catch(e => { $('mode').textContent = '불러오기 실패: ' + e; });
+</script>
+</body>
+</html>
