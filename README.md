@@ -4,6 +4,10 @@ iPad 카메라로 본 주변을 3차원 가상 공간(벡터 그래프)에 실�
 
 https://seo2060.github.io/spatial-camera-map/
 
+## 6자유도 로봇팔 탐구 (`robot_arm/`)
+
+같은 저장소에 로봇팔 탐구를 더했습니다: 공간 벡터(외적 야코비안)로 6자유도 로봇팔을 분석하고, 서보 하드웨어 제어(5차 궤적, 중력 보상)를 비교하고, 손목 카메라 SLAM(번들 조정)으로 지도와 자기 위치를 구한 뒤, 로봇이 스스로 모은 데이터로 딥러닝 자기 모델을 학습해 목표점에 공구 끝을 1 mm 정확도로 가져다 댑니다. Python(NumPy·SciPy·Matplotlib)으로 실행하고 three.js 뷰어로 봅니다. 보고서와 결과: [`robot_arm/README.md`](robot_arm/README.md), 뷰어: `robot_arm/index.html`.
+
 ## 인지 파이프라인
 
 ```
