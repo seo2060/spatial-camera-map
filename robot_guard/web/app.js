@@ -61,7 +61,7 @@ async function refresh() {
   try {
     const d = await api('state');
     // redrawing would close the keyboard while you type
-    if (document.activeElement && document.activeElement.id === 'code') { S = d; return; }
+    if (document.activeElement && ['code', 'fcode'].includes(document.activeElement.id)) { S = d; return; }
     setState(d);
   } catch (e) { fail(e); }
 }
@@ -204,6 +204,11 @@ const hid = (v, size) => S.reveal ? h('span', { className: 'mono' }, v || 'None'
   : h('span', { className: 'redact ' + size, role: 'img', 'aria-label': 'Hidden' });
 const when = t => t ? new Date(t * 1000).toLocaleString('en', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function uptime(s) {
+  if (s == null) return '—';
+  const d = Math.floor(s / 86400), hr = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? `${d}d ${hr}h` : hr ? `${hr}h ${m}m` : `${m}m`;
+}
 
 function triad() {
   const mine = S.devices.filter(d => d.approved);
@@ -265,6 +270,7 @@ function remote(d) {
     h('p', { className: 'note' }, on ? `On. Signs in as ${d.ssh.user} (${d.ssh.system}).` : 'Off. Turn it on to write and run programs on this device from the iPad.'),
     h('div', { className: 'row' }, on
       ? [h('button', { className: 'main', onclick: () => go('program') }, 'Open Program'),
+        h('button', { onclick: () => go('fleet') }, 'Fleet'),
         h('button', { onclick: () => ask('Turn off remote access?', 'The key is deleted here. Also remove the line ending in robot-guard from ~/.ssh/authorized_keys on the device.', 'Turn off', () => run('ssh', 'ssh/forget', { id: d.id })) }, 'Turn off')]
       : h('button', { onclick: () => admin(async () => setupSsh(d)) }, 'Set up')));
 }
@@ -432,7 +438,63 @@ function log() {
       h('tbody', {}, S.audit.map(a => h('tr', {}, h('td', { className: 'mono' }, when(a.t)), h('td', {}, a.event), h('td', {}, a.detail + (a.ok ? '' : ' (altered)')))))))));
 }
 
-const VIEWS = { devices: ['Devices', devices], program: ['Program', program], access: ['Access', access], privacy: ['Privacy', privacy], log: ['Log', log] };
+// ---------- Fleet: every enrolled host, managed together ----------
+let picked = new Set();                                   // selected device ids, memory only
+let fcmd = { lang: 'shell', code: 'uptime\ndf -h /\n' };  // the command, memory only (nothing stored on the iPad)
+const runStatus = ready => run('status', 'status', { ids: [...(picked.size ? picked : new Set(ready.map(d => d.id)))] });
+const runFleet = ready => admin(async () => {
+  const ids = [...(picked.size ? picked : new Set(ready.map(d => d.id)))];
+  busy = 'fleet'; render();
+  try { setState(await api('fleet/run', { ids, lang: fcmd.lang, code: fcmd.code })); busy = ''; }
+  catch (e) { busy = ''; if (S) render(); fail(e); }
+});
+function fleet() {
+  const ready = S.devices.filter(d => d.ssh && d.ssh.ready);
+  picked = new Set([...picked].filter(id => ready.some(d => d.id === id)));
+  if (!ready.length) return h('div', { className: 'view' }, h('div', { className: 'text' }, h('section', {}, h('h1', {}, 'Fleet'),
+    h('p', {}, 'Manage all your enrolled hosts together: see their status at a glance and run one command across them.'),
+    h('p', { className: 'note' }, 'No hosts are connected yet. Approve a computer and set up its remote access on the Devices page.'),
+    h('div', { className: 'row' }, h('button', { className: 'main', onclick: () => go('devices') }, 'Go to Devices')))));
+  const allOn = ready.every(d => picked.has(d.id));
+  const cell = (v, cls) => h('td', { className: cls || '' }, v == null || v === '' ? '—' : v);
+  const row = d => {
+    const st = d.ssh.status, err = st && st.error;
+    return h('tr', {},
+      h('td', {}, h('input', { type: 'checkbox', checked: picked.has(d.id), 'aria-label': `Select ${d.name}`,
+        onchange: e => { e.target.checked ? picked.add(d.id) : picked.delete(d.id); render(); } })),
+      h('td', {}, h('b', {}, d.name), ' ', h('span', { className: 'note' }, S.roles[d.role])),
+      err ? h('td', { className: 'bad' }, 'Offline') : cell(st && st.kernel, 'mono'),
+      cell(st && !err ? uptime(st.up) : null), cell(st && !err ? st.load : null),
+      cell(st && !err && st.disk != null ? st.disk + '%' : null, st && st.disk >= 90 ? 'bad' : ''),
+      cell(st && !err && st.mem != null ? st.mem + '%' : null, st && st.mem >= 90 ? 'bad' : ''),
+      h('td', {}, d.ssh.running ? h('span', { className: 'badge good' }, 'running') : ''));
+  };
+  const code = h('textarea', { id: 'fcode', 'aria-label': 'Command', spellcheck: false, autocapitalize: 'none', autocomplete: 'off', autocorrect: 'off',
+    maxLength: 32000, value: fcmd.code, oninput: e => { fcmd.code = e.target.value; } });
+  const n = picked.size || ready.length;
+  return h('div', { className: 'view' }, h('div', { className: 'text wide' },
+    h('div', { className: 'head' }, h('h1', {}, 'Fleet'),
+      h('button', { disabled: !!busy, onclick: () => runStatus(ready) }, busy === 'status' ? 'Checking…' : 'Refresh status')),
+    h('div', { className: 'scroll-x' }, h('table', { className: 'fleet' },
+      h('thead', {}, h('tr', {}, h('th', {}, h('input', { type: 'checkbox', checked: allOn, 'aria-label': 'Select all',
+        onchange: e => { picked = e.target.checked ? new Set(ready.map(d => d.id)) : new Set(); render(); } })),
+      ...['Host', 'System', 'Uptime', 'Load', 'Disk', 'Memory', ''].map(x => h('th', { scope: 'col' }, x)))),
+      h('tbody', {}, ready.map(row)))),
+    h('section', {}, h('h2', {}, 'Run a command on the fleet'),
+      h('div', { className: 'bar' },
+        h('label', {}, 'Language', h('select', { onchange: e => { fcmd.lang = e.target.value; render(); } }, [['shell', 'Shell'], ['python', 'Python 3']].map(([k, v]) => h('option', { value: k, selected: fcmd.lang === k }, v)))),
+        h('span', { className: 'grow' }),
+        h('button', { className: 'main', disabled: !!busy || S.locked, onclick: () => runFleet(ready) }, busy === 'fleet' ? `Running on ${n}…` : picked.size ? `Run on ${n} selected` : `Run on all ${ready.length}`)),
+      code,
+      h('p', { className: 'note' }, S.locked ? 'Robot access is blocked. Allow it on the Access page to run commands.' : 'Runs on every selected host at once, each up to 60 seconds. Output is collected below.')),
+    S.fleet ? h('section', {}, h('h2', {}, 'Results'),
+      S.fleet.results.map(r => { const d = ready.find(x => x.id === r.alias); return h('details', { open: r.code !== 0 },
+        h('summary', {}, h('b', {}, d ? d.name : r.alias), ' ', h('span', { className: r.code ? 'bad' : 'good' }, r.code ? `exit code ${r.code}` : 'OK')),
+        h('pre', {}, r.out || '(no output)')); }),
+      h('p', { className: 'note' }, `Ran ${when(S.fleet.t)}.`)) : null));
+}
+
+const VIEWS = { devices: ['Devices', devices], fleet: ['Fleet', fleet], program: ['Program', program], access: ['Access', access], privacy: ['Privacy', privacy], log: ['Log', log] };
 if (!VIEWS[view]) view = 'devices';
 function go(v) { view = v; remember(); render(); if (v === 'program') poll(); }
 function render() {
@@ -440,7 +502,7 @@ function render() {
   // keep typed values, focus and scroll position across redraws
   const keep = [...document.querySelectorAll('#app .paper [id^=f-]')].map(e => [e.id, e.type === 'checkbox' ? e.checked : e.value]);
   const same = $('.paper') && $('.paper').dataset.id === sel, focus = document.activeElement && document.activeElement.id;
-  const top = ['#devcol', '#detail', '.view', '#code', '#out'].map(q => [q, $(q) ? $(q).scrollTop : 0]), was = $('.shell') && $('.shell').dataset.view;
+  const top = ['#devcol', '#detail', '.view', '.scroll-x', '#code', '#out'].map(q => [q, $(q) ? $(q).scrollTop : 0]), was = $('.shell') && $('.shell').dataset.view;
   const band = h('div', { className: 'band' + (S.reveal ? ' open' : '') },
     h('span', {}, S.reveal ? 'Addresses showing, hiding again soon' : 'Privacy mode on'), S.admin ? h('span', {}, 'Admin access on') : null,
     h('span', {}, S.demo ? 'Preview with a fake network' : 'Private network only'), h('span', { className: 'grow' }),

@@ -32,8 +32,9 @@ STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
           '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
           '/icon-180.png': ('icon-180.png', 'image/png'),
           '/icon-512.png': ('icon-512.png', 'image/png')}
-ROLES = {'arm': 'Robot arm', 'gripper': 'Gripper', 'mobile': 'Mobile robot', 'camera': 'Camera', 'sensor': 'Sensor',
-         'controller': 'Controller', 'other': 'Other'}
+ROLES = {'server': 'Server', 'computer': 'Computer', 'pi': 'Single-board (Pi)', 'nas': 'NAS / storage',
+         'arm': 'Robot arm', 'gripper': 'Gripper', 'mobile': 'Mobile robot', 'camera': 'Camera',
+         'sensor': 'Sensor', 'controller': 'Controller', 'other': 'Other'}
 IDLE, MAX_AGE, REVEAL, ADMIN = 600, 8 * 3600, 60, 900     # seconds
 MAX_BODY, MAX_CODE = 128 * 1024, 32 * 1024
 COOKIE = '__Host-rg'
@@ -54,6 +55,8 @@ class App:
         self.nonces = {}        # one-time challenges for paired iPads
         self.seen = []          # latest scan. In memory only
         self.scanned = None
+        self.status_cache = {}  # alias -> status dict. In memory only
+        self.fleet = None       # last command run across hosts. In memory only
         self.lock = threading.RLock()
         self.scan_lock = threading.Lock()
 
@@ -167,14 +170,17 @@ class App:
             return dict(devices=devs, scanned=self.scanned, roles=ROLES, locked=self.st.s['locked'],
                         token=bool(self.st.s['token']), reveal=max(0, int(s['reveal'] - now)), audit=log,
                         audit_ok=ok, demo=self.demo, admin=max(0, int(s['admin'] - now)), pad=s['pad'],
-                        pads=[dict(id=k, name=p['name'], t=p['t']) for k, p in self.st.s['pads'].items()])
+                        pads=[dict(id=k, name=p['name'], t=p['t']) for k, p in self.st.s['pads'].items()],
+                        fleet=self.fleet)
 
     def _ssh_view(self, mac, d):
         x = (d or {}).get('ssh')
         if not x:
             return None
-        j = self.remote.jobs.get(self.st.alias(mac))
-        return dict(user=x['user'], ready=x['ready'], system=x.get('system', ''), running=bool(j and j.state == 'running'))
+        alias = self.st.alias(mac)
+        j = self.remote.jobs.get(alias)
+        return dict(user=x['user'], ready=x['ready'], system=x.get('system', ''),
+                    running=bool(j and j.state == 'running'), status=self.status_cache.get(alias))
 
     # ---------- Actions ----------
     def scan(self):
@@ -319,6 +325,47 @@ class App:
         j = self.remote.jobs.get(self.st.alias(mac))
         return dict(job=j.view() if j else None, draft=d.get('draft'))
 
+    # ---------- Fleet: the hosts you have enrolled, managed together ----------
+    def _ready_targets(self, ids):
+        """(alias, user, ip, name) for connected hosts, optionally limited to the given ids."""
+        ids = set(ids) if isinstance(ids, list) else None
+        with self.lock:
+            if self.st.s['locked']:
+                raise Err(423, 'Robot access is blocked. Allow it first.')
+            conf = self.conflicts()
+            out = []
+            for mac, d in self.st.s['devices'].items():
+                x = d.get('ssh')
+                alias = self.st.alias(mac)
+                if x and x['ready'] and mac not in conf and (ids is None or alias in ids):
+                    out.append((alias, x['user'], d['ip'], d['name']))
+        if not out:
+            raise Err(400, 'No connected hosts selected. Set up remote access on a device first.')
+        return out
+
+    def refresh_status(self, b):
+        targets = self._ready_targets(b.get('ids'))
+        res = self.remote.status_all([t[:3] for t in targets])
+        now = int(time.time())
+        with self.lock:
+            for alias, st in res.items():
+                self.status_cache[alias] = dict(t=now, **st)
+        self.st.audit('Status checked', f'{len(targets)} hosts')
+
+    def fleet_run(self, b):
+        lang, code = b.get('lang'), b.get('code')
+        if lang not in LANGS or not isinstance(code, str) or len(code) > MAX_CODE:
+            raise Err(400, 'The program is too long (32,000 characters at most).')
+        targets = self._ready_targets(b.get('ids'))
+        names = {t[0]: t[3] for t in targets}
+        res = self.remote.collect([t[:3] for t in targets], lang, code)
+        for r in res:
+            r['name'] = names.get(r['alias'], '')
+        with self.lock:
+            self.fleet = dict(t=int(time.time()), lang=lang, results=res)
+        self.st.audit('Fleet command', f'{len(targets)} hosts, {lang}, '
+                      f'SHA-256 {hashlib.sha256(code.encode()).hexdigest()[:12]}')
+
     def unpair(self, b):
         with self.lock:
             p = self.st.s['pads'].pop(str(b.get('id')), None)
@@ -330,7 +377,8 @@ class App:
         self.st.audit('iPad removed', p['name'])
 
     # what each action needs. 'admin' asks for Face ID or the password again, then lasts 15 minutes
-    NEEDS_ADMIN = {'/api/token', '/api/key', '/api/pair', '/api/unpair', '/api/ssh/setup', '/api/ssh/trust', '/api/run'}
+    NEEDS_ADMIN = {'/api/token', '/api/key', '/api/pair', '/api/unpair', '/api/ssh/setup', '/api/ssh/trust',
+                   '/api/run', '/api/fleet/run'}
 
     def act(self, path, b, s, peer, host):
         if path in self.NEEDS_ADMIN:
@@ -397,6 +445,10 @@ class App:
             return {}
         elif path == '/api/run':
             self.run(b)
+        elif path == '/api/status':          # read-only probe, like a port check
+            self.refresh_status(b)
+        elif path == '/api/fleet/run':
+            self.fleet_run(b)
         elif path == '/api/stop':            # stopping never needs admin
             with self.lock:
                 mac, d = self._find(b.get('id'), True)

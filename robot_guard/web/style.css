@@ -123,3 +123,18 @@ body.covered dialog { visibility: hidden; }
   .triad > div { padding: 8px 10px; } .triad p { font-size: 14px; }
   .paper { padding: 18px; }
 }
+
+/* fleet */
+.text.wide { max-width: 960px; }
+.scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+table.fleet { min-width: 640px; }
+table.fleet th:first-child, table.fleet td:first-child { width: 36px; }
+table.fleet input[type=checkbox] { width: 22px; height: 22px; color-scheme: dark; accent-color: var(--folder); }
+table.fleet td.bad, table.fleet .bad { color: var(--red-l); }
+.badge { font-size: 13px; font-weight: 600; padding: 1px 8px; border: 1px solid currentColor; border-radius: 999px; }
+.badge.good { color: var(--green-l); }
+#fcode { width: 100%; min-height: 140px; resize: vertical; padding: 14px; border: 1px solid var(--line); border-radius: 3px; background: #0e1011; color: var(--text); font: 15px/1.5 var(--mono); tab-size: 4; }
+.text details { border-top: 1px solid var(--line); }
+.text details summary { padding: 12px 0; cursor: pointer; display: flex; gap: 10px; align-items: baseline; }
+.text details summary .good { color: var(--green-l); } .text details summary .bad { color: var(--red-l); }
+.text details pre { margin: 0 0 12px; }

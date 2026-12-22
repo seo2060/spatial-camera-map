@@ -11,12 +11,24 @@ import shutil
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 USER = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
 LANGS = {'python': ('job.py', 'exec python3 -u'), 'shell': ('job.sh', 'exec sh')}
 KEEP = 64 * 1024          # characters of output kept per job
 MAX_RUN = 30 * 60         # seconds
 JOBS = '"$HOME/.robot_guard_jobs"'
+FLEET = 16                # most hosts contacted at once
+
+# A read-only one-liner for the status dashboard. Linux (servers, Raspberry Pi); blank fields elsewhere.
+STATUS_CMD = (
+    'echo "host=$(uname -n)"; echo "kernel=$(uname -sm)"; '
+    'echo "up=$(cut -d. -f1 /proc/uptime 2>/dev/null)"; '
+    'echo "load=$(cut -d\' \' -f1 /proc/loadavg 2>/dev/null)"; '
+    'echo "cpu=$(nproc 2>/dev/null)"; '
+    'echo "disk=$(df -P / 2>/dev/null | awk \'NR==2{gsub("%","",$5);print $5}\')"; '
+    'echo "mem=$(awk \'/MemTotal/{t=$2}/MemAvailable/{a=$2}END{if(t)printf "%d",(t-a)*100/t}\' /proc/meminfo 2>/dev/null)"'
+)
 
 
 class RemoteError(Exception):
@@ -112,6 +124,50 @@ class Remote:
     def test(self, alias, user, ip):
         return self._once(alias, user, ip, 'uname -sm').strip()[:80]
 
+    def _sh(self, alias, user, ip, cmd, data='', timeout=60):
+        """Run one command and keep its output and exit code, even on failure (for the fleet view)."""
+        try:
+            r = subprocess.run(self._cmd(alias, user, ip) + [cmd], input=data.encode(), capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            return 124, ((e.stdout or b'') + (e.stderr or b'')).decode('utf-8', 'replace') + '\n[timed out]'
+        return r.returncode, (r.stdout + r.stderr).decode('utf-8', 'replace')
+
+    # ---------- Fleet: the same read or command across many hosts ----------
+    def status(self, alias, user, ip):
+        rc, out = self._sh(alias, user, ip, STATUS_CMD, timeout=15)
+        if rc:
+            return dict(error=out.strip().splitlines()[-1][:120] if out.strip() else 'No answer')
+        d = dict(line.split('=', 1) for line in out.splitlines() if '=' in line)
+
+        def num(k):
+            try:
+                return int(d[k])
+            except (KeyError, ValueError):
+                return None
+        return dict(host=d.get('host', '')[:40], kernel=d.get('kernel', '')[:40], up=num('up'),
+                    load=d.get('load', '')[:8], cpu=num('cpu'), disk=num('disk'), mem=num('mem'))
+
+    def status_all(self, targets):
+        """targets: (alias, user, ip). Returns {alias: status dict}."""
+        if not targets:
+            return {}
+        with ThreadPoolExecutor(min(len(targets), FLEET)) as ex:
+            return dict(ex.map(lambda t: (t[0], self.status(*t)), targets))
+
+    def collect(self, targets, lang, code, timeout=60):
+        """Run `code` on each host at once and return [{alias, code, out}]. Short commands only."""
+        name, start = LANGS[lang]
+        cmd = f'umask 077; mkdir -p {JOBS} && cat > {JOBS}/{name} && {start} {JOBS}/{name} 2>&1'
+
+        def one(t):
+            alias, user, ip = t
+            rc, out = self._sh(alias, user, ip, cmd, code, timeout)
+            return dict(alias=alias, code=rc, out=out[-KEEP:])
+        if not targets:
+            return []
+        with ThreadPoolExecutor(min(len(targets), FLEET)) as ex:
+            return list(ex.map(one, targets))
+
     def run(self, alias, user, ip, lang, code):
         with self.lock:
             j = self.jobs.get(alias)
@@ -172,6 +228,15 @@ class DemoRemote(Remote):
 
     def test(self, alias, user, ip):
         return 'Linux aarch64'
+
+    def status(self, alias, user, ip):
+        h = int(alias[:4], 16)
+        return dict(host=alias.lower(), kernel='Linux aarch64', up=86400 * 3 + h % 9000,
+                    load=f'{(h % 90) / 100:.2f}', cpu=4, disk=30 + h % 55, mem=25 + h % 60)
+
+    def collect(self, targets, lang, code, timeout=60):
+        time.sleep(0.4)
+        return [dict(alias=a, code=0, out='Preview only, nothing runs on a real host.\n') for a, _, _ in targets]
 
     def _run(self, j, alias, user, ip, code):
         for i in range(1, 100):

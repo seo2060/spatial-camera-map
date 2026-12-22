@@ -1,8 +1,10 @@
 # Robot Guard
 
-Find the robot hardware on your own network, approve what is yours, check it for weak spots, and write and run programs on it from an iPad. Everything runs on your own server; nothing goes to the cloud.
+Manage the computers and devices on your own network from one place: discover them, approve what is yours, check each for weak spots, watch their status, and run one command across the whole fleet — or write a program for a single host — from an iPad. Everything runs on your own server; nothing goes to the cloud.
 
-![Program page](results/program.png)
+![Fleet page](results/fleet.png)
+
+Also drives robot hardware: see **Move a robot arm from Python** below.
 
 The three cells at the top are the CIA triad of information security: Confidentiality, Integrity and Availability. This project has no connection to the U.S. agency and does not use its emblem.
 
@@ -66,9 +68,20 @@ First run of the app:
 
 The app reopens on the same page and device. Drafts are saved on your server as you type. A running program keeps going while the app is closed or locked, for up to 30 minutes, and its output is there when you return.
 
-## 3. Get full access to your devices
+## 3. Manage the fleet
 
-"Admin access" is full control of **your approved devices**: show addresses, issue keys, and run any program as the login you choose. It needs Face ID or the password and ends after 15 minutes.
+Once two or more hosts are connected (step 4 below), the **Fleet** page manages them together:
+
+- **Refresh status** reads each host at once and shows system, uptime, load, disk and memory. This is a read-only probe, like the port check, so it does not need admin access.
+- Select hosts, type one shell or Python command, and **Run on selected**. Each host runs it in parallel (up to 60 seconds each) and the per-host output and exit code appear below. Running an arbitrary command needs admin access.
+
+![Fleet command results](results/fleet-run.png)
+
+A host appears here only after its owner enrolled it in step 4. The tool never reaches an IP whose owner has not installed the key, and it has no feature that scans for or guesses a way in — that would make it an attack tool.
+
+## 4. Enroll a host (full access)
+
+"Admin access" is full control of **hosts you enrolled**: show addresses, issue keys, and run any program as the login you choose. It needs Face ID or the password and ends after 15 minutes.
 
 1. **Devices > Scan network**, select your device and approve it.
 2. **Remote access > Set up**. Enter the login name you use on it.

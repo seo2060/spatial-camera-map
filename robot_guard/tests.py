@@ -340,6 +340,31 @@ SetEnv HOME={E}/home
         wait(lambda j: j['state'] == 'done')
         log = open(os.path.join(D, 'audit.jsonl'), encoding='utf-8').read()
         check('Log records programs by hash, not content', 'Program started' in log and 'getpid' not in log)
+        # ---------- Fleet: a second host, then both at once ----------
+        two = next(d for d in req('/api/state')[1]['devices'] if not d['approved'] and not d['self'])
+        req('/api/approve', {'id': two['id'], 'name': 'Web server', 'role': 'server', 'consent': True})
+        _, r2, _ = req('/api/ssh/setup', {'id': two['id'], 'user': getpass.getuser()})
+        with open(os.path.join(E, 'keys'), 'a') as fh:
+            fh.write(r2['command'].split("'")[1] + '\n')
+        req('/api/ssh/trust', {'id': two['id'], 'fingerprint': r2['fingerprint']})
+        app.sessions[jar[0].split('=')[1]]['admin'] = 0
+        _, S2, _ = req('/api/status', {})           # reading status is like a port check, no admin
+        hosts = [d for d in S2['devices'] if d['ssh'] and d['ssh']['ready']]
+        check('Status dashboard reads every connected host', len(hosts) == 2
+              and all(d['ssh']['status'] and d['ssh']['status'].get('cpu') for d in hosts))
+        ids = [d['id'] for d in hosts]
+        check('Running a command on the fleet needs admin', req('/api/fleet/run', {'ids': ids, 'lang': 'shell', 'code': 'echo hi'})[0] == 403)
+        req('/api/admin', {'password': PW})
+        _, S2, _ = req('/api/fleet/run', {'ids': ids, 'lang': 'shell', 'code': 'echo host-$$ ok; exit 0'})
+        res = {r['alias']: r for r in S2['fleet']['results']}
+        check('Fleet command runs on every selected host', len(res) == 2 and all(r['code'] == 0 and ' ok' in r['out'] for r in res.values()))
+        _, S2, _ = req('/api/fleet/run', {'ids': ids[:1], 'lang': 'python', 'code': 'import sys; print("x"); sys.exit(4)'})
+        check('Fleet keeps each host exit code and output', len(S2['fleet']['results']) == 1
+              and S2['fleet']['results'][0]['code'] == 4 and 'x' in S2['fleet']['results'][0]['out'])
+        req('/api/lock', {'on': True})
+        check('Fleet refuses to run while robot access is blocked', req('/api/fleet/run', {'ids': ids, 'lang': 'shell', 'code': 'echo'})[0] == 423)
+        req('/api/lock', {'on': False})
+        req('/api/remove', {'id': two['id']})
         # an impostor with another host key at the same address
         daemon.terminate(); daemon.wait()
         os.remove(os.path.join(E, 'host')); os.remove(os.path.join(E, 'host.pub'))
