@@ -1,0 +1,40 @@
+Robot Guard — install on an iPad, from the iPad (no Mac, no .ipa)
+================================================================
+
+Your development environment is the iPad itself, so use Swift Playgrounds. It
+builds this app on-device and installs it to the Home Screen, signed with your
+free Apple ID. On an iPad-only setup there is no .ipa file to make or sideload —
+Swift Playgrounds installs the app directly, which is the iPad-native way.
+
+Steps
+-----
+1. Install "Swift Playgrounds" from the App Store (free), version 4.1 or newer.
+2. Get the RobotGuard.swiftpm folder onto the iPad:
+   - unzip RobotGuard.swiftpm.zip (the file sent in chat) in the Files app, or
+   - AirDrop the folder to the iPad.
+   Keep it as a folder named RobotGuard.swiftpm (do not rename the extension).
+3. Tap RobotGuard.swiftpm in Files. It opens in Swift Playgrounds.
+4. Press the Run/Play button to try it immediately inside Swift Playgrounds.
+5. To get a real Home Screen icon: open the app title menu (top, next to the
+   app name) and choose the option to build/install the app to the Home Screen.
+   The first time, sign in with your Apple ID when asked; iPad may ask you to
+   turn on Developer Mode (Settings > Privacy & Security > Developer Mode) and
+   to trust your developer account (Settings > General > VPN & Device
+   Management). After that, the icon launches the app on its own.
+
+Everything works on-device this way: the pinned-certificate console, Face ID
+pairing, and host mode (serving a page to other devices on your Wi-Fi while the
+app is open).
+
+Limits (Apple's, not the app's)
+-------------------------------
+- A free Apple ID build runs on your own iPad and expires after about 7 days.
+  Reopen the project in Swift Playgrounds and build again to renew.
+- Distributing to other people's devices needs a paid Apple Developer account
+  and TestFlight; that step uses a Mac.
+
+The app is the CONSOLE. The server runs on a computer on your Wi-Fi (see the
+install package under ../dist). An iPad cannot be the main server.
+
+Optional, only if you later use a Mac: build_ipa.sh + ExportOptions.plist in
+this folder build a signed .ipa with Xcode. They are not needed for the iPad.
