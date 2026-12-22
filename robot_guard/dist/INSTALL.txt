@@ -1,0 +1,47 @@
+Robot Guard — install and run
+==============================
+
+Robot Guard runs on a computer on your Wi-Fi (a Mac, a Windows PC, a Linux box,
+or a Raspberry Pi). The iPad is the console that connects to it. An iPad cannot
+be the main server (iPadOS blocks always-on servers, network scanning and SSH),
+so run this package on a computer that stays on.
+
+What you need
+-------------
+- Python 3.9 or newer.
+  - macOS: usually preinstalled. If not, get it from https://www.python.org/downloads/
+  - Windows: install from https://www.python.org/downloads/ and tick "Add python.exe to PATH".
+  - Linux: sudo apt install python3   (or your distro's package)
+- The optional robot-arm example also needs NumPy and SciPy: pip3 install numpy scipy
+
+Run it
+------
+macOS:    double-click "Start Robot Guard.command".
+          (To try it safely first, double-click "Preview (demo).command".)
+          The first time, macOS may say the file is from an unidentified
+          developer. Right-click the file, choose Open, then Open again.
+Windows:  double-click "start.bat".
+Linux:    run ./start.sh in a terminal.
+
+The first run asks you to set a password, then prints the address to open on the
+iPad, and a fingerprint to compare in the iPad app.
+
+Preview without touching your network:
+    (any system)  run the launcher with --demo, or use "Preview (demo).command".
+
+Build a macOS .dmg (optional)
+-----------------------------
+On a Mac, run ./make_dmg.sh to wrap this folder into RobotGuard.dmg, a disk
+image you can keep or share. (A .dmg is a macOS format; it is not for iOS.)
+
+Honest notes
+------------
+- This is unsigned software you run yourself. Your browser and OS will warn
+  about the self-signed certificate; that is expected — the iPad app pins it by
+  fingerprint instead of trusting a public authority.
+- The server keeps its data (password, keys, log) in ~/.robot_guard, protected
+  by file permissions.
+- Remote control of other hosts only works after each host's owner installs the
+  server's key. The tool never reaches a host that did not grant access.
+
+See app/README.md for the full documentation.

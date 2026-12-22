@@ -44,6 +44,8 @@ WantedBy=default.target
 
 ## 2. Install the iPad app
 
+For the **server**, a ready-to-run package with double-click launchers is built by `dist/package.sh` (macOS `.command`, Windows `.bat`, Linux `start.sh`, and `make_dmg.sh` to wrap it into a macOS `.dmg`). See `dist/INSTALL.txt`.
+
 The app is in `ios/RobotGuard.swiftpm`. Apple controls how apps get onto an iPad, so pick the route that suits you:
 
 | Route | You need | Result |
