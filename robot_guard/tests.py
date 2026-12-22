@@ -298,6 +298,8 @@ SetEnv HOME={E}/home
     time.sleep(0.5)
     try:
         U = {'id': arm['id'], 'user': getpass.getuser()}
+        check('Control refused until ownership is confirmed', req('/api/ssh/setup', U)[0] == 403)
+        check('Confirming ownership is recorded', req('/api/attest', {'id': arm['id'], 'owned': True})[0] == 200)
         check('Refuses an unsafe login name', req('/api/ssh/setup', {**U, 'user': '-oProxyCommand=x'})[0] == 400)
         c, r, _ = req('/api/ssh/setup', U)
         F = {'id': arm['id'], 'fingerprint': r['fingerprint']}
@@ -343,6 +345,7 @@ SetEnv HOME={E}/home
         # ---------- Fleet: a second host, then both at once ----------
         two = next(d for d in req('/api/state')[1]['devices'] if not d['approved'] and not d['self'])
         req('/api/approve', {'id': two['id'], 'name': 'Web server', 'role': 'server', 'consent': True})
+        req('/api/attest', {'id': two['id'], 'owned': True})
         _, r2, _ = req('/api/ssh/setup', {'id': two['id'], 'user': getpass.getuser()})
         with open(os.path.join(E, 'keys'), 'a') as fh:
             fh.write(r2['command'].split("'")[1] + '\n')

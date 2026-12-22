@@ -27,7 +27,13 @@ python3 server.py --demo     # preview with a fake network: https://localhost:84
 python3 server.py            # real use; asks you to choose a password the first time
 ```
 
-**On Windows:** install Python from python.org (tick "Add to PATH"), and install Git for Windows, which provides the `openssl` command the certificate needs. Then run `py server.py`, or double-click `dist\launchers\start.bat`. Remote control of other hosts needs the built-in OpenSSH client (Settings > Apps > Optional features). The ready-to-run package under `dist/` has double-click launchers for every system. For a proper Windows **installer** (Start Menu / Desktop icons, uninstaller), run `dist/windows/build.sh` to build `RobotGuardSetup.exe` with NSIS; it installs per-user and uses the system Python (it is not a frozen stand-alone `.exe`).
+**On Windows:** install Python from python.org (tick "Add to PATH"), and install Git for Windows, which provides the `openssl` command the certificate needs (the server now finds it in a standard Git install even if it is not on PATH). Then run `py server.py`, or double-click `dist\launchers\start.bat`. Remote control of other hosts needs the built-in OpenSSH client (Settings > Apps > Optional features). The ready-to-run package under `dist/` has double-click launchers for every system. For a Windows **installer** (Start Menu / Desktop icons, uninstaller) that uses the system Python, run `dist/windows/build.sh` to build `RobotGuardSetup.exe` with NSIS.
+
+### Desktop program (stand-alone `.exe`, no Python, no openssl)
+
+`desktop.py` runs Robot Guard as its own window (Edge or Chrome in app mode) over plain HTTP on `127.0.0.1` only — loopback never leaves the computer, so it needs no TLS certificate and no `openssl`. The iPad/LAN server (`server.py`) is unchanged and still uses pinned HTTPS.
+
+A Windows `.exe` can only be compiled on Windows, so the build runs on GitHub's Windows machines: open the repository's **Actions** tab → **Build Windows app (.exe)** → **Run workflow**, then download **RobotGuard-windows-exe** from that run's Artifacts. The result is a single `RobotGuard.exe` that needs no Python and no openssl. (Locally on Windows you can build the same with `pyinstaller --onefile --windowed --name RobotGuard --add-data "web;web" --add-data "oui.json;." desktop.py`.)
 
 The server prints its address and a fingerprint. You need both in the next step.
 
@@ -100,12 +106,13 @@ A host appears here only after its owner enrolled it in step 4. The tool never r
 "Admin access" is full control of **hosts you enrolled**: show addresses, issue keys, and run any program as the login you choose. It needs Face ID or the password and ends after 15 minutes.
 
 1. **Devices > Scan network**, select your device and approve it.
-2. **Remote access > Set up**. Enter the login name you use on it.
-3. Log in to the device yourself and run the command shown. It adds this server's key.
-4. Compare the device's fingerprint and connect.
-5. Open **Program**, write Python or shell, and press Run.
+2. **Ownership**: tick "I own this device, or I am authorized over it." Remote access and running programs stay off until you do, and the confirmation (and any later withdrawal) is written to the activity log.
+3. **Remote access > Set up**. Enter the login name you use on it.
+4. Log in to the device yourself and run the command shown. It adds this server's key.
+5. Compare the device's fingerprint and connect.
+6. Open **Program**, write Python or shell, and press Run.
 
-Access comes from step 3: you, the owner, let the server in. There is no way to reach a device whose owner has not done this, and no feature that guesses passwords or bypasses a login. Programs have the rights of the login name you chose; use one without `sudo` where you can.
+Two gates protect every controlled device. **Ownership** (step 2) is an attestation you record; it is a check, not a key — it never opens a device by itself. **Consent** (step 4) is the real access: you, the owner, install the server's key on the device. There is no way to reach a device whose owner has not done step 4, and no feature that guesses passwords, forces control, or bypasses a login. Programs have the rights of the login name you chose; use one without `sudo` where you can.
 
 ESP32 and Arduino boards do not run SSH. Program them through the computer they are plugged into, or give them their own `link.py`-style receiver.
 
@@ -198,6 +205,8 @@ A security tool can also be misused. That dilemma cannot be removed, but these r
 | --- | --- |
 | A scan also shows other people's devices | They cannot be checked, are never saved, and are cleared at logout |
 | Full access is powerful | Works only where the owner installed the key; expires after 15 minutes |
+| A suspected attacker's device might be mislabelled, or be your own test box | Defense only **blocks that address from your network** and records it; it never reaches into, or takes over, the other machine |
+| Controlling a device should be deliberate | Remote access and running programs are refused until you tick **Ownership** for that device; the attestation is logged, and it still cannot open a device that has not installed the key |
 | An approved address may later belong to someone else | Identity is checked again before every check and connection |
 | Knowing a weakness helps attackers too | Only looks for open ports and explains the fix |
 | Anonymity weakens accountability | Addresses are hidden, but actions are logged |
@@ -207,7 +216,7 @@ Ownership relies on your honesty. On a school or work network, get the administr
 ## Tests
 
 ```
-python3 tests.py      # 77 checks on this computer only; includes a real SSH server if sshd is installed
+python3 tests.py      # 79 checks on this computer only; includes a real SSH server if sshd is installed
 ```
 
 The interface was tested in Chromium at iPad Pro 11 size, with a stand-in for Face ID. **Not tested yet:** the Swift app (including iPad host mode) has only been checked for syntax and bracket balance, because building it needs Apple's tools, which are not available here. A real iPad, a home Wi-Fi scan and a real robot are also untested.

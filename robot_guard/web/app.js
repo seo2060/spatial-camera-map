@@ -253,7 +253,19 @@ function detail(d) {
     ['MAC address', hid(d.mac, 'm')], ['Network name', hid(d.host, 'm')]].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
   return h('article', { className: 'paper' },
     h('div', {}, h('h2', {}, title(d)), h('p', { className: 'note' }, d.approved ? S.roles[d.role] : 'Not approved')),
-    d.conflict ? h('p', { className: 'warn' }, d.conflict) : null, info, d.approved ? [checked(d), remote(d), manage(d)] : approveForm(d));
+    d.conflict ? h('p', { className: 'warn' }, d.conflict) : null, info, d.approved ? [checked(d), ownership(d), remote(d), manage(d)] : approveForm(d));
+}
+
+function ownership(d) {
+  return h('div', { className: 'form' }, h('h3', {}, 'Ownership'),
+    h('label', { className: 'check' },
+      h('input', { type: 'checkbox', checked: d.owned,
+        onchange: () => admin(() => run('attest', 'attest', { id: d.id, owned: !d.owned },
+          d.owned ? 'Ownership confirmation withdrawn.' : 'Ownership confirmed.')) }),
+      h('span', {}, 'I own this device, or I am authorized over it. I confirm before controlling it.')),
+    h('p', { className: 'note' }, d.owned
+      ? 'Confirmed, and recorded in the activity log. Control still needs the device to have installed this server’s key.'
+      : 'Not confirmed. Remote access and running programs stay off until you confirm. This checkbox is only a record — it never opens anyone else’s device.'));
 }
 
 function checked(d) {
@@ -272,7 +284,8 @@ function remote(d) {
       ? [h('button', { className: 'main', onclick: () => go('program') }, 'Open Program'),
         h('button', { onclick: () => go('fleet') }, 'Fleet'),
         h('button', { onclick: () => ask('Turn off remote access?', 'The key is deleted here. Also remove the line ending in robot-guard from ~/.ssh/authorized_keys on the device.', 'Turn off', () => run('ssh', 'ssh/forget', { id: d.id })) }, 'Turn off')]
-      : h('button', { onclick: () => admin(async () => setupSsh(d)) }, 'Set up')));
+      : d.owned ? h('button', { onclick: () => admin(async () => setupSsh(d)) }, 'Set up')
+        : h('span', { className: 'note' }, 'Confirm ownership above to set up remote access.')));
 }
 function manage(d) {
   return h('div', { className: 'row' }, h('button', { onclick: () => showKey(d) }, 'Show device key'),

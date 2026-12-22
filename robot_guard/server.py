@@ -282,7 +282,7 @@ class App:
                     ip=ip if shown else '.'.join(ip.split('.')[:1] + ['•••'] * 3),
                     mac=mac if shown else '••:••:••:••:••:••',
                     probed=(d or {}).get('probed'), findings=f, conflict=conf.get(mac, ''),
-                    ssh=self._ssh_view(mac, d)))
+                    owned=bool((d or {}).get('owned')), ssh=self._ssh_view(mac, d)))
             log, ok = self.st.read_audit()
             return dict(devices=devs, scanned=self.scanned, roles=ROLES, locked=self.st.s['locked'],
                         token=bool(self.st.s['token']), reveal=max(0, int(s['reveal'] - now)), audit=log,
@@ -357,7 +357,7 @@ class App:
             old = self.st.s['devices'].get(mac, {})
             self.st.s['devices'][mac] = dict(name=name, role=b['role'], ip=d['ip'], ports=old.get('ports'),
                                              probed=old.get('probed'), salt=old.get('salt') or secrets.token_hex(16),
-                                             ssh=old.get('ssh'), draft=old.get('draft'))
+                                             ssh=old.get('ssh'), draft=old.get('draft'), owned=old.get('owned', False))
         self.st.audit('Device approved', f'{name} ({ROLES[b["role"]]})')
 
     def remove(self, b):
@@ -366,6 +366,23 @@ class App:
             del self.st.s['devices'][mac]
         self.remote.forget(self.st.alias(mac))
         self.st.audit('Approval removed', d['name'])
+
+    def attest(self, b):
+        """Record that the operator confirms they own, or are authorized over, this device.
+        Controlling a device (remote access, running programs) is refused until this is on. The
+        checkbox is an attestation kept in the audit log; it never grants access by itself - the
+        device must also have installed this server's key."""
+        with self.lock:
+            mac, d = self._find(b.get('id'), True)
+            owned = b.get('owned') is True
+            d['owned'] = owned
+            self.st.save()
+        self.st.audit('Ownership confirmed' if owned else 'Ownership confirmation withdrawn', d['name'])
+
+    def _owned(self, d):
+        if not d.get('owned'):
+            raise Err(403, 'Confirm you own or are authorized over this device (check the ownership box) '
+                           'before controlling it.', attack='')
 
     def probe(self, b):
         with self.lock:
@@ -405,6 +422,7 @@ class App:
 
     def ssh_setup(self, b):
         alias, d = self._target(b, ready=False)
+        self._owned(d)
         user = b.get('user')
         if not isinstance(user, str) or not USER.fullmatch(user):
             raise Err(400, 'Enter the login name used on the device, such as pi.')
@@ -447,6 +465,7 @@ class App:
 
     def run(self, b):
         alias, d = self._target(b)
+        self._owned(d)
         self.draft(b)
         self.remote.run(alias, d['ssh']['user'], d['ip'], b['lang'], b['code'])
         # the program may contain secrets, so log only its size and hash
@@ -471,10 +490,11 @@ class App:
             for mac, d in self.st.s['devices'].items():
                 x = d.get('ssh')
                 alias = self.st.alias(mac)
-                if x and x['ready'] and mac not in conf and (ids is None or alias in ids):
+                if x and x['ready'] and d.get('owned') and mac not in conf and (ids is None or alias in ids):
                     out.append((alias, x['user'], d['ip'], d['name']))
         if not out:
-            raise Err(400, 'No connected hosts selected. Set up remote access on a device first.')
+            raise Err(400, 'No connected, owner-confirmed hosts selected. Set up remote access and confirm '
+                           'ownership on a device first.')
         return out
 
     def refresh_status(self, b):
@@ -512,7 +532,7 @@ class App:
 
     # what each action needs. 'admin' asks for Face ID or the password again, then lasts 15 minutes
     NEEDS_ADMIN = {'/api/token', '/api/key', '/api/pair', '/api/unpair', '/api/ssh/setup', '/api/ssh/trust',
-                   '/api/run', '/api/fleet/run', '/api/block', '/api/unblock', '/api/defense/export'}
+                   '/api/run', '/api/fleet/run', '/api/block', '/api/unblock', '/api/defense/export', '/api/attest'}
 
     def act(self, path, b, s, peer, host):
         if path in self.NEEDS_ADMIN:
@@ -530,6 +550,8 @@ class App:
             self.approve(b)
         elif path == '/api/remove':
             self.remove(b)
+        elif path == '/api/attest':
+            self.attest(b)
         elif path == '/api/probe':
             self.probe(b)
         elif path == '/api/reveal':
@@ -612,10 +634,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
     app = None
     hosts = ()
     ca = None
+    secure = True       # False in the on-this-computer desktop window: plain HTTP on loopback only
     allow_peer = staticmethod(lambda ip: ip == '127.0.0.1' or netscan.is_private(ip))
 
     def version_string(self):
         return 'rg'
+
+    def cookie_name(self):
+        return COOKIE if self.secure else 'rg'      # __Host- needs HTTPS; loopback HTTP cannot use it
+
+    def set_cookie(self, value, clear=False):
+        attrs = '; Secure' if self.secure else ''
+        tail = '; Max-Age=0' if clear else ''
+        return ('Set-Cookie', f'{self.cookie_name()}={value}; Path=/{attrs}; HttpOnly; SameSite=Strict{tail}')
 
     def log_message(self, *a):      # never print or store client addresses
         pass
@@ -639,7 +670,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def cookie(self):
         for c in self.headers.get('Cookie', '').split(';'):
             k, _, v = c.strip().partition('=')
-            if k == COOKIE:
+            if k == self.cookie_name():
                 return v
         return ''
 
@@ -662,7 +693,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise Err(421, 'Use the address printed by the server.', attack='rebind')
             body = {}
             if post:
-                if self.headers.get('Origin') != 'https://' + host or self.headers.get('X-RG') != '1':
+                scheme = 'https' if self.secure else 'http'
+                if self.headers.get('Origin') != scheme + '://' + host or self.headers.get('X-RG') != '1':
                     raise Err(403, 'The request came from another site.', attack='csrf')     # stops CSRF
                 try:
                     body = json.loads(raw or b'{}')
@@ -704,12 +736,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise Err(404, 'Not found.')
         if path == '/api/login':
             t = app.login(body, peer, host)
-            return self.reply(200, app.state(app.session(t), peer), extra=[
-                ('Set-Cookie', f'{COOKIE}={t}; Path=/; Secure; HttpOnly; SameSite=Strict')])
+            return self.reply(200, app.state(app.session(t), peer), extra=[self.set_cookie(t)])
         s = app.session(tok)
         if path == '/api/logout':
             app.logout(tok)
-            return self.reply(200, {}, extra=[('Set-Cookie', f'{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0')])
+            return self.reply(200, {}, extra=[self.set_cookie('', clear=True)])
         if path == '/api/job':             # polling output does not delay the auto-lock either
             return self.reply(200, app.job(body))
         s['last'] = app.clock()
@@ -751,6 +782,17 @@ def build(app, path, bind, port, cert_ip):
     srv = Server((bind, port), h, ctx)
     dns, ips = certs.names(cert_ip)
     h.hosts = {f'{n}:{srv.server_address[1]}' for n in dns + ips + [bind]}
+    return srv
+
+
+def build_local(app, port=0):
+    """Plain HTTP on 127.0.0.1 only, for the desktop window on this computer (no TLS, no openssl).
+    Loopback traffic never leaves the machine, and only this computer may connect."""
+    h = type('H', (Handler,), dict(app=app, secure=False,
+                                   allow_peer=staticmethod(lambda ip: ip == '127.0.0.1')))
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', port), h)
+    srv.daemon_threads = True
+    h.hosts = {f'{n}:{srv.server_address[1]}' for n in ('127.0.0.1', 'localhost')}
     return srv
 
 
