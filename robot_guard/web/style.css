@@ -138,3 +138,18 @@ table.fleet td.bad, table.fleet .bad { color: var(--red-l); }
 .text details summary { padding: 12px 0; cursor: pointer; display: flex; gap: 10px; align-items: baseline; }
 .text details summary .good { color: var(--green-l); } .text details summary .bad { color: var(--red-l); }
 .text details pre { margin: 0 0 12px; }
+
+/* brand badge (this app's own mark, top-left) */
+.brand { display: inline-flex; align-items: center; gap: 7px; font-weight: 700; letter-spacing: -.01em; margin-right: 6px; }
+.brand svg { display: block; }
+.band.open .brand { color: #fff; }
+
+/* self-test score */
+.score { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; }
+.score-n { font-size: 52px; font-weight: 700; line-height: 1; letter-spacing: -.02em; }
+.score-n.good { color: var(--green-l); } .score-n.bad { color: var(--red-l); }
+.meter { margin: 10px 0; }
+.meter-head { display: flex; justify-content: space-between; margin-bottom: 4px; font-size: 14px; }
+.bar-track { height: 8px; border-radius: 999px; background: var(--rail); overflow: hidden; }
+.bar-fill { height: 100%; background: var(--folder); }
+.bar-fill.good { background: var(--green-l); } .bar-fill.bad { background: var(--red-l); }

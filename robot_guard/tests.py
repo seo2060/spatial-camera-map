@@ -412,6 +412,18 @@ req('/api/logout', {})
 jar[0] = old
 check('A logged-out cookie no longer works', req('/api/state')[0] == 401)
 
+# ---------- 8. Security self-test (an adversary scores the live server; brute-force locks last) ----------
+import audit  # noqa: E402
+rep = audit.run_audit(BASE, os.path.join(D, 'ca.crt'), password=PW)
+check('Self-test blocks every abnormal access attempt and scores 100', rep['failures'] == [] and rep['score'] == 100,
+      f"score {rep['score']}, failures {rep['failures']}")
+check('Self-test covers every category', {p['category'] for p in rep['probes']} ==
+      {'auth', 'authz', 'forgery', 'transport', 'integrity', 'audit'})
+with open(os.path.join(D, 'audit_report.json'), 'w', encoding='utf-8') as fh:
+    json.dump(rep, fh)
+sv = app._selftest()
+check('Security page reads the self-test report', bool(sv) and sv['score'] == 100 and len(sv['categories']) == 6)
+
 srv.shutdown()
 srv.server_close()
 tmp.cleanup()

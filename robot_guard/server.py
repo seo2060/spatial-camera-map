@@ -171,7 +171,23 @@ class App:
                         token=bool(self.st.s['token']), reveal=max(0, int(s['reveal'] - now)), audit=log,
                         audit_ok=ok, demo=self.demo, admin=max(0, int(s['admin'] - now)), pad=s['pad'],
                         pads=[dict(id=k, name=p['name'], t=p['t']) for k, p in self.st.s['pads'].items()],
-                        fleet=self.fleet)
+                        fleet=self.fleet, selftest=self._selftest())
+
+    def _selftest(self):
+        """The latest security self-test report written by audit.py, if any (read-only, defensive)."""
+        try:
+            with open(os.path.join(self.st.dir, 'audit_report.json'), encoding='utf-8') as f:
+                r = json.load(f)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(r, dict):
+            return None
+        cats = r.get('categories') if isinstance(r.get('categories'), dict) else {}
+        return dict(t=r.get('t'), score=int(r.get('score', 0)), passed=int(r.get('passed', 0)),
+                    total=int(r.get('total', 0)), had_password=bool(r.get('had_password')),
+                    failures=[str(x)[:80] for x in (r.get('failures') or [])][:20],
+                    categories=[dict(name=str(c.get('name'))[:40], pct=int(c.get('pct', 0)))
+                                for c in cats.values() if isinstance(c, dict)])
 
     def _ssh_view(self, mac, d):
         x = (d or {}).get('ssh')

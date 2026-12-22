@@ -6,7 +6,7 @@ Manage the computers and devices on your own network from one place: discover th
 
 Also drives robot hardware: see **Move a robot arm from Python** below.
 
-The three cells at the top are the CIA triad of information security: Confidentiality, Integrity and Availability. This project has no connection to the U.S. agency and does not use its emblem.
+The three cells at the top are the CIA triad of information security: Confidentiality, Integrity and Availability. The shield in the top-left corner is this app's own neutral badge. This project is not affiliated with and does not use the emblem of any government agency (for example the CIA or the NIS); using a real agency's mark would falsely imply its endorsement.
 
 ## How it fits together
 
@@ -102,6 +102,20 @@ python3 arm_demo.py send --url https://NAME.local:8443 --ca ~/.robot_guard/ca.cr
 
 This sends the quintic trajectory from `robot_arm/` at about 50 Hz. Use **Show device key** for the robot and **Issue token** for the sender. To drive real servos, put your code in `on_move` and `on_stop` of `Receiver`, and set `limits`, `v_max` and `q0` to match the robot.
 
+## Security self-test (performance weighting)
+
+`audit.py` is a defensive detection benchmark: it fires known **abnormal and unauthorized access attempts** at your own server and scores how well the design blocks and logs them. It does not break in — every probe is something the server is meant to refuse, and the tool records whether it was refused.
+
+```
+python3 audit.py --url https://my-computer.local:8443 --ca ~/.robot_guard/ca.crt --password <your password>
+```
+
+It prints a **performance weighting** out of 100 with a per-category breakdown (authentication, access control, request forgery, transport, command integrity, audit integrity) and lists any "DEFENSE FAILED" — the signal that an attempt got through. The score is also shown on the app's **Security** page.
+
+![Security self-test](results/security.png)
+
+It can only test the one server whose certificate you pin with `--ca`, which is a server you run. It does not scan or attack any other machine. The probes include: wrong-password lockout, cross-site and DNS-rebinding requests, path traversal, unauthenticated API calls, forged program tokens, actions without admin access, controlling a host that never granted access, and tampering checks on the log. A frank note: a self-test confirms the defenses it knows about; it is not proof the server is secure against every attack.
+
 ## Apple security features used
 
 | Feature | Use |
@@ -165,7 +179,7 @@ Ownership relies on your honesty. On a school or work network, get the administr
 ## Tests
 
 ```
-python3 tests.py      # 58 checks on this computer only; includes a real SSH server if sshd is installed
+python3 tests.py      # 66 checks on this computer only; includes a real SSH server if sshd is installed
 ```
 
 The interface was tested in Chromium at iPad Pro 11 size, with a stand-in for Face ID. **Not tested yet:** the Swift app has only been checked for syntax, because building it needs Apple's tools. A real iPad, a home Wi-Fi scan and a real robot are also untested.
@@ -180,6 +194,7 @@ The interface was tested in Chromium at iPad Pro 11 size, with a stand-in for Fa
 | `store.py` | Password, approved devices, paired iPads, log |
 | `certs.py` | The server's certificate |
 | `link.py`, `arm_demo.py` | Signed robot commands and an example |
+| `audit.py` | Security self-test that scores the design |
 | `web/` | Interface shown in the app and in Safari |
 | `ios/RobotGuard.swiftpm` | Native iPad app |
 | `oui.json` | MAC prefixes by vendor, from the public IEEE list through [oui-data](https://github.com/silverwind/oui-data) 2.1.85 (BSD-2-Clause) |

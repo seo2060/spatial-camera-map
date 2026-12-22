@@ -439,6 +439,17 @@ function log() {
 }
 
 // ---------- Fleet: every enrolled host, managed together ----------
+// A neutral in-app badge (this app's own shield), top-left. Not the emblem of any real agency.
+const BADGE_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">'
+  + '<path d="M12 2 20 5v6c0 5-3.4 8.3-8 11-4.6-2.7-8-6-8-11V5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>'
+  + '<path d="M8.4 12.2 11 14.8 15.8 9.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+function brand() {
+  const e = h('span', { className: 'brand', 'aria-label': 'Robot Guard' });
+  e.innerHTML = BADGE_SVG;                      // constant literal, no user data
+  e.append('Robot Guard');
+  return e;
+}
+
 let picked = new Set();                                   // selected device ids, memory only
 let fcmd = { lang: 'shell', code: 'uptime\ndf -h /\n' };  // the command, memory only (nothing stored on the iPad)
 const runStatus = ready => run('status', 'status', { ids: [...(picked.size ? picked : new Set(ready.map(d => d.id)))] });
@@ -494,7 +505,29 @@ function fleet() {
       h('p', { className: 'note' }, `Ran ${when(S.fleet.t)}.`)) : null));
 }
 
-const VIEWS = { devices: ['Devices', devices], fleet: ['Fleet', fleet], program: ['Program', program], access: ['Access', access], privacy: ['Privacy', privacy], log: ['Log', log] };
+// ---------- Security: the self-test score (performance weighting) ----------
+function security() {
+  const r = S.selftest;
+  const cmd = `python3 audit.py --url ${location.origin} --ca ~/.robot_guard/ca.crt --password …`;
+  return h('div', { className: 'view' }, h('div', { className: 'text' },
+    h('section', {}, h('h1', {}, 'Security self-test'),
+      h('p', {}, 'A separate tool, audit.py, fires known abnormal and unauthorized access attempts at this server — password guessing, forged requests, replayed tokens, acting without authorization — and scores how well the design blocks and logs them. It does not break in; it checks that each attempt is refused.'),
+      h('p', { className: 'note' }, 'Run it on the server computer, then reload this page:'),
+      h('pre', {}, cmd)),
+    r ? [
+      h('section', {}, h('h2', {}, 'Performance weighting'),
+        h('div', { className: 'score' }, h('div', { className: 'score-n ' + (r.score >= 90 ? 'good' : r.score >= 70 ? '' : 'bad') }, r.score), h('div', {}, h('b', {}, '/ 100'), h('br'), h('span', { className: 'note' }, `${r.passed} of ${r.total} defenses held${r.had_password ? '' : ' — run with --password for the full set'}`))),
+        r.categories.map(c => h('div', { className: 'meter' },
+          h('div', { className: 'meter-head' }, h('span', {}, c.name), h('span', { className: 'note' }, c.pct + '%')),
+          h('div', { className: 'bar-track' }, h('div', { className: 'bar-fill ' + (c.pct >= 90 ? 'good' : c.pct >= 70 ? '' : 'bad'), style: `width:${c.pct}%` }))))),
+      r.failures.length ? h('section', {}, h('h2', { className: 'bad' }, 'Defenses that failed'),
+        h('p', { className: 'note' }, 'An attempt got through. Fix these before relying on the server.'),
+        h('ul', {}, r.failures.map(f => h('li', { className: 'bad' }, f)))) : h('p', { className: 'good' }, 'Every attempt was blocked.'),
+      h('p', { className: 'note' }, `Last run ${when(r.t)}.`),
+    ] : h('p', { className: 'note' }, 'No self-test has been run yet.')));
+}
+
+const VIEWS = { devices: ['Devices', devices], fleet: ['Fleet', fleet], program: ['Program', program], access: ['Access', access], security: ['Security', security], privacy: ['Privacy', privacy], log: ['Log', log] };
 if (!VIEWS[view]) view = 'devices';
 function go(v) { view = v; remember(); render(); if (v === 'program') poll(); }
 function render() {
@@ -503,7 +536,7 @@ function render() {
   const keep = [...document.querySelectorAll('#app .paper [id^=f-]')].map(e => [e.id, e.type === 'checkbox' ? e.checked : e.value]);
   const same = $('.paper') && $('.paper').dataset.id === sel, focus = document.activeElement && document.activeElement.id;
   const top = ['#devcol', '#detail', '.view', '.scroll-x', '#code', '#out'].map(q => [q, $(q) ? $(q).scrollTop : 0]), was = $('.shell') && $('.shell').dataset.view;
-  const band = h('div', { className: 'band' + (S.reveal ? ' open' : '') },
+  const band = h('div', { className: 'band' + (S.reveal ? ' open' : '') }, brand(),
     h('span', {}, S.reveal ? 'Addresses showing, hiding again soon' : 'Privacy mode on'), S.admin ? h('span', {}, 'Admin access on') : null,
     h('span', {}, S.demo ? 'Preview with a fake network' : 'Private network only'), h('span', { className: 'grow' }),
     S.reveal ? h('button', { onclick: () => run('reveal', 'reveal', { on: false }) }, 'Hide now') : h('button', { onclick: reveal }, 'Show addresses'));
