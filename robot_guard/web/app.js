@@ -1,5 +1,5 @@
 'use strict';
-// 기기 이름은 네트워크의 남이 정한 글자이므로 항상 textContent 로만 넣는다 (innerHTML 사용 안 함).
+// Device names come from other people on the network, so they are only ever set as text, never as HTML.
 const $ = s => document.querySelector(s);
 function h(tag, props, ...kids) {
   const e = document.createElement(tag);
@@ -13,25 +13,39 @@ function h(tag, props, ...kids) {
   return e;
 }
 
-let S = null, view = 'devices', sel = null, busy = '', revealTimer = 0, toastTimer = 0, touched = 0, hiddenAt = 0;
-const RISK = { high: '위험', mid: '주의', ok: '양호' };
+let S = null, busy = '', revealTimer = 0, toastTimer = 0, touched = 0, hiddenAt = 0;
+// Where you left off: the open page and a device alias. Holds no address or name.
+let { view = 'devices', sel = null } = (() => { try { return JSON.parse(localStorage.getItem('resume')) || {}; } catch { return {}; } })();
+const drafts = {};           // device id -> { lang, code, dirty }. Memory only; the server keeps the saved copy
+let job = null, jobFor = '', jobTimer = 0, saveTimer = 0;
+const RISK = { high: 'High risk', mid: 'Caution', ok: 'OK' };
+
+// ---------- iPad app: Face ID and the Secure Enclave key live on the native side ----------
+const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.robotGuard;
+const native = (op, more) => bridge.postMessage({ op, ...more });
+let padId = null;
+async function sign(purpose) {
+  const { nonce } = await api('nonce');
+  return { pad: padId, nonce, sig: await native('sign', { purpose, nonce }) };
+}
 
 function toast(msg) {
   $('#toast').textContent = msg;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { $('#toast').textContent = ''; }, 5000);
 }
+const remember = () => { try { localStorage.setItem('resume', JSON.stringify({ view, sel })); } catch { /* private browsing */ } };
 
 async function api(path, body) {
   let r;
   try {
     r = await fetch('/api/' + path, body === undefined ? {} :
       { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-RG': '1' }, body: JSON.stringify(body) });
-  } catch { throw new Error('서버에 연결할 수 없습니다. 서버가 켜져 있고 같은 Wi-Fi 인지 확인하세요.'); }
+  } catch { throw new Error('Cannot reach the server. Check that it is running and on the same Wi-Fi.'); }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
-    const e = new Error(d.error || '요청이 실패했습니다.');
-    e.code = r.status;
+    const e = new Error(d.error || 'The request failed.');
+    e.need = d.need;
     throw e;
   }
   return d;
@@ -44,10 +58,15 @@ function setState(d) {
   render();
 }
 async function refresh() {
-  try { setState(await api('state')); } catch (e) { fail(e); }
+  try {
+    const d = await api('state');
+    // redrawing would close the keyboard while you type
+    if (document.activeElement && document.activeElement.id === 'code') { S = d; return; }
+    setState(d);
+  } catch (e) { fail(e); }
 }
 function fail(e) {
-  if (e.code === 401 && S && e.message.includes('로그인')) return showLogin('자동으로 잠겼습니다. 다시 로그인하세요.');
+  if (e.need === 'login') { if (S) showLogin('Locked. Log in to continue where you left off.'); return; }
   toast(e.message);
 }
 async function run(label, path, body, done) {
@@ -61,72 +80,130 @@ async function run(label, path, body, done) {
   } catch (e) { busy = ''; if (S) render(); fail(e); }
 }
 
-// ---------- 로그인 ----------
+// ---------- Login ----------
 function showLogin(msg) {
-  S = null; sel = null; busy = ''; view = 'devices';
-  clearTimeout(revealTimer);
+  S = null; busy = ''; job = null; jobFor = '';
+  clearTimeout(revealTimer); clearTimeout(jobTimer);
   document.querySelectorAll('dialog').forEach(d => d.remove());
   const err = h('p', { className: 'err', role: 'alert' }, msg || '');
   const pw = h('input', { type: 'password', autocomplete: 'current-password', required: true, maxLength: 256 });
-  const btn = h('button', { className: 'main', type: 'submit' }, '로그인');
+  const btn = h('button', { className: padId ? '' : 'main', type: 'submit' }, padId ? 'Use password' : 'Log in');
+  const enter = async get => {
+    btn.disabled = true; err.textContent = '';
+    try { const d = await api('login', await get()); pw.value = ''; touched = Date.now(); setState(d); }
+    catch (e) {
+      if (e.need === 'pair') { padId = null; await native('unpaired'); return showLogin(e.message); }
+      err.textContent = e.message;
+    }
+    btn.disabled = false;
+  };
+  const face = padId && h('button', { className: 'main', type: 'button', onclick: () => enter(() => sign('login')) }, 'Unlock with Face ID');
   $('#app').replaceChildren(h('div', { className: 'login' }, h('form', {
-    className: 'sheet', onsubmit: async ev => {
-      ev.preventDefault();
-      btn.disabled = true; err.textContent = '';
-      try { const d = await api('login', { password: pw.value }); pw.value = ''; touched = Date.now(); setState(d); }
-      catch (e) { err.textContent = e.message; pw.select(); }
-      btn.disabled = false;
-    } },
-  h('h1', {}, '로봇 가드'),
-  h('p', {}, '로그인하면 프라이버시 모드로 시작합니다. 기기의 주소와 이름을 가립니다.'),
-  h('label', {}, '비밀번호', pw), err, btn)));
-  if (!msg) pw.focus();
+    className: 'sheet', onsubmit: ev => { ev.preventDefault(); enter(async () => ({ password: pw.value })); } },
+  h('h1', {}, 'Robot Guard'),
+  h('p', {}, 'Privacy mode turns on when you log in. Device addresses and names stay hidden.'),
+  face, h('label', {}, 'Password', pw), err, btn)));
+  if (face) { if (!document.hidden && !msg) face.click(); } else if (!msg) pw.focus();
 }
 async function logout() {
-  try { await api('logout', {}); } catch { /* 서버가 꺼졌어도 화면은 잠근다 */ }
+  await saveDraft();
+  try { await api('logout', {}); } catch { /* lock the screen even if the server is off */ }
   showLogin();
 }
 
-// ---------- 비밀번호 확인 창 ----------
-function askPassword(title, text, ok, send) {
+// ---------- Dialogs ----------
+function dialog(...kids) {
+  const d = h('dialog', { onclose: () => d.remove() }, ...kids);
+  document.body.append(d);
+  d.showModal();
+  return d;
+}
+/** Turn on admin access if needed (Face ID or password), then run `then`. */
+async function admin(then) {
+  const go = async () => { try { await then(); } catch (e) { if (e.need === 'admin') { S.admin = 0; return admin(then); } fail(e); } };
+  if (S.admin) return go();
   const err = h('p', { className: 'err', role: 'alert' });
   const pw = h('input', { type: 'password', autocomplete: 'current-password', required: true, maxLength: 256 });
-  const btn = h('button', { className: 'main', type: 'submit' }, ok);
-  const d = h('dialog', { onclose: () => d.remove() }, h('form', {
-    onsubmit: async ev => {
-      ev.preventDefault();
-      btn.disabled = true; err.textContent = '';
-      try { const r = await send(pw.value); d.close(); if (r) r(); }
-      catch (e) { if (e.code === 401 && e.message.includes('로그인')) return fail(e); err.textContent = e.message; pw.select(); }
-      btn.disabled = false;
-    } }, h('h2', {}, title), h('p', {}, text), h('label', {}, '비밀번호', pw), err,
-  h('div', { className: 'row' }, btn, h('button', { type: 'button', onclick: () => d.close() }, '취소'))));
-  document.body.append(d);
-  d.showModal();
+  const btn = h('button', { className: padId ? '' : 'main', type: 'submit' }, padId ? 'Use password' : 'Turn on');
+  const enter = async get => {
+    btn.disabled = true; err.textContent = '';
+    try { const r = await api('admin', await get()); d.close(); setState(r); await go(); }
+    catch (e) { if (e.need === 'login') return fail(e); err.textContent = e.message; }
+    btn.disabled = false;
+  };
+  const d = dialog(h('form', { onsubmit: ev => { ev.preventDefault(); enter(async () => ({ password: pw.value })); } },
+    h('h2', {}, 'Turn on admin access'),
+    h('p', {}, 'For 15 minutes you can show addresses, issue keys, set up remote access and run programs on your approved devices.'),
+    padId && h('button', { type: 'button', className: 'main', onclick: () => enter(() => sign('admin')) }, 'Use Face ID'),
+    h('label', {}, 'Password', pw), err,
+    h('div', { className: 'row' }, btn, h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'))));
 }
+function ask(title, text, ok, then) {
+  const d = dialog(h('form', { onsubmit: ev => { ev.preventDefault(); d.close(); then(); } }, h('h2', {}, title), h('p', {}, text),
+    h('div', { className: 'row' }, h('button', { className: 'danger' }, ok), h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'))));
+}
+const copy = value => h('button', { type: 'button', onclick: async () => {
+  try { await navigator.clipboard.writeText(value); toast('Copied.'); } catch { toast('Touch and hold the text to copy it.'); }
+} }, 'Copy');
 function showSecret(title, text, value) {
-  const d = h('dialog', { onclose: () => d.remove() }, h('form', { method: 'dialog' },
-    h('h2', {}, title), h('p', {}, text), h('output', {}, value), h('div', { className: 'row' },
-      h('button', { type: 'button', className: 'main', onclick: async () => {
-        try { await navigator.clipboard.writeText(value); toast('복사했습니다.'); } catch { toast('길게 눌러 직접 복사하세요.'); }
-      } }, '복사'), h('button', {}, '닫기'))));
-  document.body.append(d);
-  d.showModal();
+  dialog(h('form', { method: 'dialog' }, h('h2', {}, title), h('p', {}, text), h('output', {}, value),
+    h('div', { className: 'row' }, copy(value), h('button', { className: 'main' }, 'Done'))));
 }
-const reveal = () => askPassword('주소와 이름 보기', '60초 동안 IP, MAC, 기기 이름을 보여 준 뒤 다시 가립니다.', '60초 보기',
-  async p => { const d = await api('reveal', { on: true, password: p }); return () => setState(d); });
-const unlock = () => askPassword('로봇 연결 허용', '로봇 프로그램이 승인된 기기에 다시 연결할 수 있게 됩니다.', '연결 허용',
-  async p => { const d = await api('lock', { on: false, password: p }); return () => setState(d); });
-const issue = () => askPassword('프로그램 토큰 발급', '전에 발급한 토큰은 바로 쓸 수 없게 됩니다.', '발급',
-  async p => { const d = await api('token', { password: p }); return () => { refresh(); showSecret('프로그램 토큰', '지금 한 번만 보입니다. 코드나 GitHub 에 적지 마세요.', d.token); }; });
-const showKey = x => askPassword(`${x.name}의 기기 키`, '이 키를 아는 프로그램만 이 로봇에 명령할 수 있습니다.', '키 보기',
-  async p => { const d = await api('key', { id: x.id, password: p }); return () => { refresh(); showSecret(`${x.name}의 기기 키`, '로봇 쪽 수신 프로그램에 입력하세요.', d.key); }; });
+const reveal = () => admin(async () => setState(await api('reveal', { on: true })));
+const unlock = () => admin(async () => setState(await api('lock', { on: false })));
+const issue = () => admin(async () => {
+  const d = await api('token', {});
+  refresh(); showSecret('Program token', 'Shown only once. Do not put it in code or on GitHub.', d.token);
+});
+const showKey = x => admin(async () => {
+  const d = await api('key', { id: x.id });
+  showSecret(`Device key for ${x.name}`, 'Enter it in the receiver program on the robot.', d.key);
+});
+const pair = () => admin(async () => {
+  const { pub, name } = await native('key');
+  const { id } = await api('pair', { pub, name });
+  await native('paired', { id });
+  padId = id;
+  toast('Paired. Next time, unlock with Face ID.');
+  refresh();
+});
 
-// ---------- 공통 조각 ----------
-const title = d => d.approved ? d.name : d.self ? '이 서버' : d.here ? '이 iPad' : d.vendor;
-const hid = (v, size) => S.reveal ? h('span', { className: 'mono' }, v || '없음')
-  : h('span', { className: 'redact ' + size, role: 'img', 'aria-label': '가려짐' });
-const when = t => t ? new Date(t * 1000).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+function setupSsh(x) {
+  const err = h('p', { className: 'err', role: 'alert' });
+  const user = h('input', { autocapitalize: 'none', autocomplete: 'off', spellcheck: false, required: true, maxLength: 32, placeholder: 'pi' });
+  const btn = h('button', { className: 'main' }, 'Continue');
+  const d = dialog(h('form', { onsubmit: async ev => {
+    ev.preventDefault(); btn.disabled = true; err.textContent = '';
+    try {
+      const r = await api('ssh/setup', { id: x.id, user: user.value.trim() });
+      d.close(); trustSsh(x, r);
+    } catch (e) { err.textContent = e.message; btn.disabled = false; }
+  } }, h('h2', {}, `Remote access to ${x.name}`),
+  h('p', {}, 'SSH must be on, and you need to be able to log in to the device yourself once.'),
+  h('label', {}, 'Login name on the device', user), err,
+  h('div', { className: 'row' }, btn, h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'))));
+}
+function trustSsh(x, r) {
+  const err = h('p', { className: 'err', role: 'alert' });
+  const btn = h('button', { className: 'main' }, 'They match, connect');
+  const d = dialog(h('form', { onsubmit: async ev => {
+    ev.preventDefault(); btn.disabled = true; err.textContent = '';
+    try { const s = await api('ssh/trust', { id: x.id, fingerprint: r.fingerprint }); d.close(); setState(s); toast('Remote access is on.'); }
+    catch (e) { err.textContent = e.message; btn.disabled = false; }
+  } }, h('h2', {}, 'Allow this server on the device'),
+  h('p', {}, '1. Log in to the device yourself and run this. It adds a key for this server.'),
+  h('output', {}, r.command), h('div', { className: 'row' }, copy(r.command)),
+  h('p', {}, '2. On the device, run ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub and compare it with:'),
+  h('output', {}, r.fingerprint), err,
+  h('div', { className: 'row' }, btn, h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'))));
+}
+
+// ---------- Shared pieces ----------
+const title = d => d.approved ? d.name : d.self ? 'This server' : d.here ? 'This iPad' : d.vendor;
+const hid = (v, size) => S.reveal ? h('span', { className: 'mono' }, v || 'None')
+  : h('span', { className: 'redact ' + size, role: 'img', 'aria-label': 'Hidden' });
+const when = t => t ? new Date(t * 1000).toLocaleString('en', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 function triad() {
   const mine = S.devices.filter(d => d.approved);
@@ -136,141 +213,259 @@ function triad() {
   const on = mine.filter(d => d.online).length;
   const cell = (name, text, c) => h('div', {}, h('h2', {}, name), h('p', { className: c }, text));
   return h('div', { className: 'triad' },
-    !probed.length ? cell('기밀성', '점검한 기기 없음', '') : risky ? cell('기밀성', `위험한 통로가 있는 기기 ${risky}대`, 'bad')
-      : cell('기밀성', `점검한 ${probed.length}대에서 위험 없음`, 'good'),
-    !S.audit_ok ? cell('무결성', '기록이 변조됨', 'bad') : conf ? cell('무결성', `신원이 의심되는 기기 ${conf}대`, 'bad')
-      : cell('무결성', '기록 변조 없음', 'good'),
-    S.locked ? cell('가용성', '로봇 연결 차단됨', 'bad') : !mine.length ? cell('가용성', '승인한 기기 없음', '')
-      : !S.scanned ? cell('가용성', '기기 찾기 필요', '') : cell('가용성', `승인 기기 ${mine.length}대 중 ${on}대 응답`, on === mine.length ? 'good' : 'bad'));
+    !probed.length ? cell('Confidentiality', 'No devices checked', '') : risky ? cell('Confidentiality', count(risky, 'device', 'devices') + ' at high risk', 'bad')
+      : cell('Confidentiality', `No high risks in ${count(probed.length, 'device', 'devices')}`, 'good'),
+    !S.audit_ok ? cell('Integrity', 'Log was altered', 'bad') : conf ? cell('Integrity', count(conf, 'identity', 'identities') + ' in doubt', 'bad')
+      : cell('Integrity', 'Log intact', 'good'),
+    S.locked ? cell('Availability', 'Robot access blocked', 'bad') : !mine.length ? cell('Availability', 'No approved devices', '')
+      : !S.scanned ? cell('Availability', 'Scan needed', '') : cell('Availability', `${on} of ${mine.length} online`, on === mine.length ? 'good' : 'bad'));
 }
 
-// ---------- 기기 ----------
+// ---------- Devices ----------
 function devices() {
   const row = d => {
     const hi = d.findings.filter(f => f.risk === 'high').length;
-    const st = d.conflict ? '신원 의심' : hi ? `위험 ${hi}` : '';
-    return h('li', {}, h('button', { 'aria-pressed': String(sel === d.id), onclick: () => { sel = d.id; render(); if (innerWidth <= 860) $('#detail').scrollIntoView(); } },
-      h('b', {}, title(d)), h('span', { className: st ? 'bad' : 'note' }, st || (d.approved ? (d.online ? '응답함' : S.scanned ? '응답 없음' : '') : '')),
-      h('span', { className: 'note' }, d.approved ? `${S.roles[d.role]}, ${d.vendor}` : `가명 ${d.id}`)));
+    const st = d.conflict ? 'Identity in doubt' : hi ? count(hi, 'high risk', 'high risks') : '';
+    return h('li', {}, h('button', { 'aria-pressed': String(sel === d.id), onclick: () => { sel = d.id; remember(); render(); if (innerWidth <= 860) $('#detail').scrollIntoView(); } },
+      h('b', {}, title(d)), h('span', { className: st ? 'bad' : 'note' }, st || (d.approved ? (d.online ? 'Online' : S.scanned ? 'Offline' : '') : '')),
+      h('span', { className: 'note' }, d.approved ? `${S.roles[d.role]}, ${d.vendor}` : `Alias ${d.id}`)));
   };
   const mine = S.devices.filter(d => d.approved), rest = S.devices.filter(d => !d.approved);
   const cur = S.devices.find(d => d.id === sel);
-  const scan = h('button', { className: 'main', disabled: !!busy, onclick: () => run('scan', 'scan', {}) }, busy === 'scan' ? '찾는 중…' : S.scanned ? '다시 찾기' : '기기 찾기');
+  const scan = h('button', { className: 'main', disabled: !!busy, onclick: () => run('scan', 'scan', {}) }, busy === 'scan' ? 'Scanning…' : S.scanned ? 'Scan again' : 'Scan network');
   return h('div', { className: 'view split' },
     h('div', { className: 'col', id: 'devcol' },
-      h('div', { className: 'head' }, h('div', {}, h('h1', {}, '기기'), h('p', { className: 'note' }, S.scanned ? `${when(S.scanned)}에 찾음` : '이 네트워크를 아직 찾아보지 않았습니다.')), scan),
-      mine.length ? [h('h2', { className: 'group' }, '내가 승인한 기기'), h('ul', { className: 'list' }, mine.map(row))] : null,
-      rest.length ? [h('h2', { className: 'group' }, '승인하지 않은 기기'), h('ul', { className: 'list' }, rest.map(row)),
-        h('p', { className: 'note' }, '승인하지 않은 기기는 점검하지 않고 파일에도 저장하지 않습니다. 로그아웃하면 이 목록은 지워집니다.')] : null),
+      h('div', { className: 'head' }, h('div', {}, h('h1', {}, 'Devices'), h('p', { className: 'note' }, S.scanned ? `Scanned ${when(S.scanned)}` : 'This network has not been scanned yet.')), scan),
+      mine.length ? [h('h2', { className: 'group' }, 'Approved'), h('ul', { className: 'list' }, mine.map(row))] : null,
+      rest.length ? [h('h2', { className: 'group' }, 'Not approved'), h('ul', { className: 'list' }, rest.map(row)),
+        h('p', { className: 'note' }, 'Unapproved devices are never checked or saved to disk. This list is cleared when you log out.')] : null),
     h('div', { className: 'col', id: 'detail' }, cur ? detail(cur) : S.devices.length
-      ? h('p', { className: 'note' }, '기기를 고르면 정보와 점검 결과가 여기에 나옵니다.') : null));
+      ? h('p', { className: 'note' }, 'Select a device to see its details and security check.') : null));
 }
 
 function detail(d) {
-  const info = h('dl', {}, ...[['제조사', d.vendor], ['가명', h('span', { className: 'mono' }, d.id)], ['IP 주소', hid(d.ip, 's')],
-    ['MAC 주소', hid(d.mac, 'm')], ['기기 이름', hid(d.host, 'm')]].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+  const info = h('dl', {}, ...[['Vendor', d.vendor], ['Alias', h('span', { className: 'mono' }, d.id)], ['IP address', hid(d.ip, 's')],
+    ['MAC address', hid(d.mac, 'm')], ['Network name', hid(d.host, 'm')]].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
   return h('article', { className: 'paper' },
-    h('div', {}, h('h2', {}, title(d)), h('p', { className: 'note' }, d.approved ? S.roles[d.role] : '승인하지 않음')),
-    d.conflict ? h('p', { className: 'warn' }, d.conflict) : null, info, d.approved ? checked(d) : approveForm(d));
+    h('div', {}, h('h2', {}, title(d)), h('p', { className: 'note' }, d.approved ? S.roles[d.role] : 'Not approved')),
+    d.conflict ? h('p', { className: 'warn' }, d.conflict) : null, info, d.approved ? [checked(d), remote(d), manage(d)] : approveForm(d));
 }
 
 function checked(d) {
-  return h('div', { className: 'form' },
-    h('div', { className: 'form' }, h('h3', {}, '보안 점검'),
-      h('p', { className: 'note' }, !d.probed ? '로봇에서 자주 쓰는 포트가 열려 있는지만 확인합니다. 로그인이나 공격은 시도하지 않습니다.'
-        : d.findings.length ? `${when(d.probed)} 결과. 서비스 이름은 포트 번호로 짐작한 것입니다.` : `${when(d.probed)} 점검에서 열린 포트를 찾지 못했습니다.`)),
+  return h('div', { className: 'form' }, h('h3', {}, 'Security check'),
+    h('p', { className: 'note' }, !d.probed ? 'Checks whether ports common on robots are open. It never tries to log in or attack.'
+      : d.findings.length ? `Checked ${when(d.probed)}. Services are guessed from the port number.` : `Checked ${when(d.probed)}. No open ports found.`),
     d.findings.length ? h('div', {}, d.findings.map(f => h('div', { className: 'find' },
-      h('b', {}, h('span', { className: 'risk-' + f.risk }, RISK[f.risk]), ` ${f.service} (포트 ${f.port})`), h('span', {}, f.why), h('span', { className: 'note' }, f.fix)))) : null,
-    h('div', { className: 'row' },
-      h('button', { className: 'main', disabled: !!busy, onclick: () => run('probe', 'probe', { id: d.id }) }, busy === 'probe' ? '점검 중…' : d.probed ? '다시 점검' : '점검하기'),
-      h('button', { disabled: !!busy, onclick: () => showKey(d) }, '기기 키 보기'),
-      h('button', { disabled: !!busy, onclick: () => { if (confirm(`${d.name}의 승인을 취소할까요? 기기 키가 무효가 됩니다.`)) run('remove', 'remove', { id: d.id }, '승인을 취소했습니다.'); } }, '승인 취소')));
+      h('b', {}, h('span', { className: 'risk-' + f.risk }, RISK[f.risk]), ` ${f.service} (port ${f.port})`), h('span', {}, f.why), h('span', { className: 'note' }, f.fix)))) : null,
+    h('div', { className: 'row' }, h('button', { className: 'main', disabled: !!busy, onclick: () => run('probe', 'probe', { id: d.id }) }, busy === 'probe' ? 'Checking…' : d.probed ? 'Check again' : 'Check device')));
+}
+function remote(d) {
+  const on = d.ssh && d.ssh.ready;
+  return h('div', { className: 'form' }, h('h3', {}, 'Remote access'),
+    h('p', { className: 'note' }, on ? `On. Signs in as ${d.ssh.user} (${d.ssh.system}).` : 'Off. Turn it on to write and run programs on this device from the iPad.'),
+    h('div', { className: 'row' }, on
+      ? [h('button', { className: 'main', onclick: () => go('program') }, 'Open Program'),
+        h('button', { onclick: () => ask('Turn off remote access?', 'The key is deleted here. Also remove the line ending in robot-guard from ~/.ssh/authorized_keys on the device.', 'Turn off', () => run('ssh', 'ssh/forget', { id: d.id })) }, 'Turn off')]
+      : h('button', { onclick: () => admin(async () => setupSsh(d)) }, 'Set up')));
+}
+function manage(d) {
+  return h('div', { className: 'row' }, h('button', { onclick: () => showKey(d) }, 'Show device key'),
+    h('button', { disabled: !!busy, onclick: () => ask(`Remove approval for ${d.name}?`, 'Its device key and remote access stop working.', 'Remove', () => run('remove', 'remove', { id: d.id }, 'Approval removed.')) }, 'Remove approval'));
 }
 
 function approveForm(d) {
-  const name = h('input', { id: 'f-name', maxLength: 40, required: true, placeholder: '예: 책상 로봇팔', autocomplete: 'off' });
+  const name = h('input', { id: 'f-name', maxLength: 40, required: true, placeholder: 'Desk robot arm', autocomplete: 'off' });
   const role = h('select', { id: 'f-role' }, Object.entries(S.roles).map(([k, v]) => h('option', { value: k }, v)));
   const ok = h('input', { id: 'f-ok', type: 'checkbox', required: true });
   return h('form', { className: 'form', onsubmit: ev => {
     ev.preventDefault();
-    run('approve', 'approve', { id: d.id, name: name.value, role: role.value, consent: ok.checked }, '승인했습니다.');
-  } }, h('h3', {}, '내 기기로 승인'), h('label', {}, '이름', name), h('label', {}, '역할', role),
-  h('label', { className: 'check' }, ok, h('span', {}, '내가 소유하거나, 주인에게 점검과 제어를 허락받은 기기입니다.')),
-  h('div', { className: 'row' }, h('button', { className: 'main', disabled: !!busy }, '승인')));
+    run('approve', 'approve', { id: d.id, name: name.value, role: role.value, consent: ok.checked }, 'Approved.');
+  } }, h('h3', {}, 'Approve as my device'), h('label', {}, 'Name', name), h('label', {}, 'Role', role),
+  h('label', { className: 'check' }, ok, h('span', {}, 'I own this device, or its owner allows me to check and control it.')),
+  h('div', { className: 'row' }, h('button', { className: 'main', disabled: !!busy }, 'Approve')));
 }
 
-// ---------- 로봇 연결 ----------
-function robot() {
-  const names = S.devices.filter(d => d.approved);
-  const n = (names.find(d => d.role === 'arm') || names[0] || { name: '내 로봇팔' }).name;
+// ---------- Program: write and run code on a device ----------
+const STARTER = { python: 'import platform\n\nprint("Hello from", platform.node())\n', shell: 'uname -a\nuptime\n' };
+let editor = null, editorFor = '';
+
+async function saveDraft() {
+  clearTimeout(saveTimer);
+  for (const [id, d] of Object.entries(drafts)) {
+    if (!d.dirty) continue;
+    d.dirty = false;
+    try { await api('draft', { id, lang: d.lang, code: d.code }); } catch { d.dirty = true; }
+  }
+}
+function changed(id) {
+  drafts[id].code = editor.value; drafts[id].dirty = true;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveDraft, 1000);
+}
+const QUOTES = { '\u201c': '"', '\u201d': '"', '\u2018': "'", '\u2019': "'" };
+function makeEditor(id) {
+  editorFor = id;
+  editor = h('textarea', { id: 'code', 'aria-label': 'Program', spellcheck: false, autocapitalize: 'none', autocomplete: 'off', autocorrect: 'off', maxLength: 32000,
+    value: drafts[id].code,
+    oninput: ev => {
+      const q = QUOTES[ev.data], at = editor.selectionStart;      // the iPad keyboard types curly quotes, which break code
+      if (q && at) editor.setRangeText(q, at - 1, at, 'end');
+      changed(id);
+    },
+    onkeydown: ev => {
+      if (ev.key !== 'Tab' || ev.shiftKey || ev.isComposing) return;
+      ev.preventDefault(); editor.setRangeText('    ', editor.selectionStart, editor.selectionEnd, 'end'); changed(id);
+    } });
+}
+function program() {
+  const ready = S.devices.filter(d => d.ssh && d.ssh.ready);
+  if (!ready.length) return h('div', { className: 'view' }, h('div', { className: 'text' }, h('section', {}, h('h1', {}, 'Program'),
+    h('p', {}, 'Write a program here and run it on your robot. First approve a device and set up its remote access.'),
+    h('div', { className: 'row' }, h('button', { className: 'main', onclick: () => go('devices') }, 'Choose a device')))));
+  const d = ready.find(x => x.id === sel) || ready[0];
+  if (sel !== d.id) { sel = d.id; remember(); }
+  if (jobFor !== d.id) { jobFor = d.id; job = null; poll(); }
+  const draft = drafts[d.id];
+  if (draft && editorFor !== d.id) makeEditor(d.id);
+  const running = job && job.state === 'running';
+  return h('div', { className: 'view program' }, h('h1', { className: 'head' }, 'Program'),
+    h('div', { className: 'bar' },
+      h('label', {}, 'Device', h('select', { onchange: ev => { sel = ev.target.value; remember(); render(); } }, ready.map(x => h('option', { value: x.id, selected: x.id === d.id }, x.name)))),
+      h('label', {}, 'Language', h('select', { disabled: !draft, onchange: ev => {
+        const fresh = draft.code === STARTER[draft.lang];
+        draft.lang = ev.target.value;
+        if (fresh) { draft.code = STARTER[draft.lang]; editorFor = ''; }
+        draft.dirty = true; saveDraft(); render();
+      } }, [['python', 'Python 3'], ['shell', 'Shell']].map(([k, v]) => h('option', { value: k, selected: !!draft && draft.lang === k }, v)))),
+      h('span', { className: 'grow' }),
+      running ? h('button', { className: 'danger', onclick: () => run('', 'stop', { id: d.id }).then(poll) }, 'Stop program')
+        : h('button', { className: 'main', disabled: !draft || !!busy || S.locked, onclick: () => start(d) }, 'Run')),
+    draft ? editor : h('p', { className: 'note' }, 'Loading…'),
+    h('p', { id: 'jobline', className: 'note', role: 'status' }, jobText()),
+    h('pre', { id: 'out', tabIndex: 0, 'aria-label': 'Output' }, job ? job.out : ''));
+}
+function jobText() {
+  if (S.locked) return 'Robot access is blocked. Allow it on the Access page to run programs.';
+  if (!job) return 'Output appears here. The program keeps running if you leave the app, for up to 30 minutes.';
+  if (job.state === 'running') return `Running since ${when(job.start)}. It keeps running if you leave the app.`;
+  return job.why || (job.code ? `Ended with exit code ${job.code}.` : `Finished ${when(job.end)}.`);
+}
+const start = d => admin(async () => {
+  clearTimeout(saveTimer);
+  const x = drafts[d.id];
+  const s = await api('run', { id: d.id, lang: x.lang, code: x.code });
+  x.dirty = false; job = null; editor.blur();
+  setState(s); poll();
+});
+async function poll() {
+  clearTimeout(jobTimer);
+  const id = jobFor;
+  if (!S || view !== 'program' || !id || document.hidden) return;
+  try {
+    const r = await api('job', { id });
+    if (id !== jobFor || !S || view !== 'program') return;
+    const was = job && job.state;
+    job = r.job;
+    const fresh = !drafts[id];
+    if (fresh) drafts[id] = r.draft ? { ...r.draft } : { lang: 'python', code: STARTER.python };
+    if (fresh || was !== (job && job.state)) render();
+    else if (job && $('#out').textContent !== job.out) {
+      const o = $('#out'), end = o.scrollHeight - o.scrollTop - o.clientHeight < 30;
+      o.textContent = job.out;
+      if (end) o.scrollTop = o.scrollHeight;
+    }
+    if (job && job.state === 'running') jobTimer = setTimeout(poll, 700);
+  } catch (e) { fail(e); if (S) jobTimer = setTimeout(poll, 5000); }
+}
+
+// ---------- Access ----------
+function access() {
+  const mine = S.devices.filter(d => d.approved);
+  const n = (mine.find(d => d.role === 'arm') || mine[0] || { name: 'My robot arm' }).name;
   return h('div', { className: 'view' }, h('div', { className: 'text' },
-    h('section', {}, h('h1', {}, '로봇 연결'),
-      h('p', {}, S.locked ? '차단됨. 로봇 프로그램은 어떤 기기에도 연결할 수 없습니다.' : '허용됨. 토큰이 있는 프로그램이 승인된 기기에 연결할 수 있습니다.'),
-      h('div', { className: 'row' }, S.locked ? h('button', { className: 'main', onclick: unlock }, '연결 허용')
-        : h('button', { className: 'danger', disabled: !!busy, onclick: () => run('lock', 'lock', { on: true }, '모든 로봇 연결을 차단했습니다.') }, '모든 로봇 연결 차단')),
-      h('p', { className: 'note' }, '비상 정지 장치가 아닙니다. 사람이 다칠 수 있는 로봇에는 전원을 끊는 물리 버튼을 따로 두세요.')),
-    h('section', {}, h('h2', {}, '프로그램 토큰'), h('p', {}, S.token ? '발급되어 있습니다. 잃어버렸거나 새어 나갔으면 다시 발급하세요.' : '아직 발급하지 않았습니다.'),
-      h('div', { className: 'row' }, h('button', { onclick: issue }, S.token ? '다시 발급' : '발급'))),
-    h('section', {}, h('h2', {}, 'Python 에서 쓰기'),
+    h('section', {}, h('h1', {}, 'Access'), h('h2', {}, 'Admin access'),
+      h('p', {}, S.admin ? 'On. You have full control of your approved devices until it ends, 15 minutes after you turned it on.' : 'Off. It turns on when an action needs it, after Face ID or your password.'),
+      h('div', { className: 'row' }, S.admin ? h('button', { onclick: () => run('admin', 'admin', { on: false }) }, 'Turn off now') : h('button', { className: 'main', onclick: () => admin(async () => {}) }, 'Turn on')),
+      h('p', { className: 'note' }, 'Admin access covers devices you approved and installed a key on. It cannot open anyone else’s devices.')),
+    h('section', {}, h('h2', {}, 'Robot access'),
+      h('p', {}, S.locked ? 'Blocked. No program can connect to any device.' : 'Allowed. Programs with the token, and programs you run here, can reach approved devices.'),
+      h('div', { className: 'row' }, S.locked ? h('button', { className: 'main', onclick: unlock }, 'Allow robot access')
+        : h('button', { className: 'danger', disabled: !!busy, onclick: () => run('lock', 'lock', { on: true }, 'Robot access blocked. Running programs were stopped.') }, 'Block all robots')),
+      h('p', { className: 'note' }, 'This is not an emergency stop. A robot that could hurt someone needs a physical button that cuts its power.')),
+    h('section', {}, h('h2', {}, 'Paired iPads'),
+      S.pads.length ? h('table', {}, h('tbody', {}, S.pads.map(p => h('tr', {}, h('td', {}, p.name + (p.id === padId ? ' (this iPad)' : '')), h('td', { className: 'note' }, `Paired ${when(p.t)}`),
+        h('td', {}, h('button', { onclick: () => admin(async () => { const s = await api('unpair', { id: p.id }); if (p.id === padId) { padId = null; await native('unpaired'); } setState(s); }) }, 'Remove'))))))
+        : h('p', {}, 'None.'),
+      bridge && !padId ? h('div', { className: 'row' }, h('button', { className: 'main', onclick: pair }, 'Pair this iPad'))
+        : !bridge ? h('p', { className: 'note' }, 'Face ID login needs the Robot Guard iPad app. In a browser, use the password.') : null),
+    h('section', {}, h('h2', {}, 'Token for Python programs'), h('p', {}, S.token ? 'Issued. If it was lost or leaked, issue a new one.' : 'Not issued yet.'),
+      h('div', { className: 'row' }, h('button', { onclick: issue }, S.token ? 'Issue new token' : 'Issue token')),
       h('pre', {}, `from link import Guard, Link\n\nguard = Guard('${location.origin}', token, 'ca.crt')\narm = guard.device(${JSON.stringify(n)})\n\nwith Link(arm['ip'], arm['key'], guard=guard) as link:\n    link.send([0.0, 1.45, -1.48, 0.0, -1.54, -3.14])`),
-      h('p', { className: 'note' }, '명령마다 서명과 순번이 붙어, 키가 없는 사람의 명령이나 녹음해 다시 보낸 명령은 로봇이 거부합니다. 0.3초 동안 명령이 없어도 멈춥니다. 로봇 쪽에서 link.py 의 Receiver 를 실행해야 합니다.'))));
+      h('p', { className: 'note' }, 'Every command is signed and numbered, so the robot refuses forged and replayed ones. It also stops after 0.3 seconds without a command. Run Receiver from link.py on the robot.'))));
 }
 
-// ---------- 프라이버시 ----------
+// ---------- Privacy ----------
 function privacy() {
   const ul = (...a) => h('ul', {}, a.map(x => h('li', {}, x)));
   return h('div', { className: 'view' }, h('div', { className: 'text' },
-    h('section', {}, h('h1', {}, '프라이버시 모드'), h('p', {}, '로그인하는 순간 켜지며, 이 앱 안에서 다음을 지킵니다.'),
-      ul('모든 기기의 IP, MAC, 이름을 가리고 가명으로만 표시합니다.', '접속한 iPad 의 IP 를 기록하지 않습니다.', '외부 서버로 아무것도 보내지 않습니다.',
-        'iPad 에 기기 정보를 저장하지 않고, 앱을 벗어나면 화면을 가립니다. 1분 넘게 벗어나면 다시 로그인해야 합니다.')),
-    h('section', {}, h('h2', {}, '이 앱이 할 수 없는 것'),
-      h('p', {}, '완전히 추적되지 않게 만드는 방법은 없습니다. 공유기는 연결된 iPad 를 볼 수 있고, 다른 앱과 웹사이트가 보는 IP 는 이 앱이 바꿀 수 없습니다. 그 부분은 아래 iPad 설정으로 줄이세요.')),
-    h('section', {}, h('h2', {}, 'iPad 에서 직접 켤 설정'),
-      h('ol', {}, ['설정 > Wi-Fi > 연결된 네트워크의 ⓘ > 비공개 Wi-Fi 주소: ‘고정’ 또는 ‘변경’. 공용 Wi-Fi 에서는 ‘변경’이 추적을 더 줄입니다.',
-        '같은 화면의 ‘IP 주소 추적 제한’: 켬. 알려진 추적기에게 IP 를 숨깁니다.',
-        '설정 > 내 이름 > iCloud > 비공개 릴레이: 켬. Safari 가 방문하는 사이트에 실제 IP 를 숨깁니다. iCloud+ 구독이 필요하고 지역에 따라 없을 수 있습니다.',
-        '모든 앱의 IP 를 숨기려면 믿을 수 있는 VPN 이 필요합니다. 이때는 VPN 회사가 접속 내역을 볼 수 있습니다.'].map(x => h('li', {}, x)))),
-    h('section', {}, h('h2', {}, '이 앱의 윤리 원칙'),
-      ul('내 것이거나 허락받은 기기만 점검하고 제어합니다. 승인하지 않으면 서버가 거부합니다.', '다른 사람의 기기는 저장하지 않습니다.',
-        '약점을 찾으면 공격 방법이 아니라 고치는 방법을 알려 줍니다.', '중요한 동작은 모두 기록하고, 기록을 고치면 드러납니다. 나 자신도 예외가 아닙니다.'))));
+    h('section', {}, h('h1', {}, 'Privacy mode'), h('p', {}, 'It turns on the moment you log in. Inside this app it means:'),
+      ul('IP addresses, MAC addresses and network names are hidden. Devices appear by alias.', 'Your iPad’s IP address is never logged.', 'Nothing is sent to outside servers.',
+        'No addresses or names are saved on the iPad. The screen is covered when you leave the app, and after 1 minute away you unlock again.')),
+    h('section', {}, h('h2', {}, 'What this app cannot do'),
+      h('p', {}, 'No app can make an iPad impossible to track. Your router can see that the iPad is connected, and this app cannot change the IP address that other apps and websites see. These iPad settings reduce that.')),
+    h('section', {}, h('h2', {}, 'Settings to turn on yourself'),
+      h('ol', {}, ['Settings > Wi-Fi > ⓘ next to your network > Private Wi-Fi Address: Fixed or Rotating. Rotating reduces tracking more on public Wi-Fi.',
+        'On the same screen, Limit IP Address Tracking: on. This hides your IP address from known trackers.',
+        'Settings > your name > iCloud > Private Relay: on. This hides your IP address from sites you visit in Safari. It needs iCloud+ and is not available everywhere.',
+        'To hide the IP address of every app, you need a VPN you trust. The VPN company can then see your connections.'].map(x => h('li', {}, x)))),
+    h('section', {}, h('h2', {}, 'Rules this app enforces'),
+      ul('Only devices you own or may manage are checked and controlled. The server refuses the rest.', 'Other people’s devices are never saved.',
+        'When it finds a weakness, it explains the fix, not the attack.', 'Important actions are logged, and changes to the log show. That includes your own actions.'))));
 }
 
-// ---------- 기록 ----------
+// ---------- Log ----------
 function log() {
-  return h('div', { className: 'view' }, h('div', { className: 'text' }, h('section', {}, h('h1', {}, '기록'),
-    h('p', { className: S.audit_ok ? 'note' : 'warn' }, S.audit_ok ? '기록끼리 해시로 이어져 있어, 지우거나 고치면 여기에 경고가 나옵니다. 최근 100개를 보여 줍니다.'
-      : '기록이 지워지거나 고쳐졌습니다. 서버 컴퓨터에 다른 사람이 접근했는지 확인하고 비밀번호를 바꾸세요.'),
-    h('table', {}, h('thead', {}, h('tr', {}, ['시각', '동작', '내용'].map(x => h('th', { scope: 'col' }, x)))),
-      h('tbody', {}, S.audit.map(a => h('tr', {}, h('td', { className: 'mono' }, when(a.t)), h('td', {}, a.event), h('td', {}, a.detail + (a.ok ? '' : ' (변조됨)')))))))));
+  return h('div', { className: 'view' }, h('div', { className: 'text' }, h('section', {}, h('h1', {}, 'Log'),
+    h('p', { className: S.audit_ok ? 'note' : 'warn' }, S.audit_ok ? 'Entries are chained together, so a warning appears here if any are edited or deleted. Shows the latest 100.'
+      : 'Entries were edited or deleted. Check whether someone else used the server computer, then change the password.'),
+    h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Action', 'Details'].map(x => h('th', { scope: 'col' }, x)))),
+      h('tbody', {}, S.audit.map(a => h('tr', {}, h('td', { className: 'mono' }, when(a.t)), h('td', {}, a.event), h('td', {}, a.detail + (a.ok ? '' : ' (altered)')))))))));
 }
 
-const VIEWS = { devices: ['기기', devices], robot: ['로봇 연결', robot], privacy: ['프라이버시', privacy], log: ['기록', log] };
+const VIEWS = { devices: ['Devices', devices], program: ['Program', program], access: ['Access', access], privacy: ['Privacy', privacy], log: ['Log', log] };
+if (!VIEWS[view]) view = 'devices';
+function go(v) { view = v; remember(); render(); if (v === 'program') poll(); }
 function render() {
   if (!S) return;
-  // 다시 그려도 입력하던 값, 초점, 스크롤 위치를 잃지 않게 한다
+  // keep typed values, focus and scroll position across redraws
   const keep = [...document.querySelectorAll('#app .paper [id^=f-]')].map(e => [e.id, e.type === 'checkbox' ? e.checked : e.value]);
   const same = $('.paper') && $('.paper').dataset.id === sel, focus = document.activeElement && document.activeElement.id;
-  const top = ['#devcol', '#detail', '.view'].map(q => [q, $(q) ? $(q).scrollTop : 0]), was = $('.shell') && $('.shell').dataset.view;
+  const top = ['#devcol', '#detail', '.view', '#code', '#out'].map(q => [q, $(q) ? $(q).scrollTop : 0]), was = $('.shell') && $('.shell').dataset.view;
   const band = h('div', { className: 'band' + (S.reveal ? ' open' : '') },
-    h('span', {}, S.reveal ? '주소 표시 중, 곧 다시 가립니다' : '프라이버시 모드 켜짐'), h('span', {}, S.demo ? '미리 보기용 가짜 네트워크' : '내부 네트워크 전용'), h('span', { className: 'grow' }),
-    S.reveal ? h('button', { onclick: () => run('reveal', 'reveal', { on: false }) }, '지금 가리기') : h('button', { onclick: reveal }, '주소와 이름 보기'));
+    h('span', {}, S.reveal ? 'Addresses showing, hiding again soon' : 'Privacy mode on'), S.admin ? h('span', {}, 'Admin access on') : null,
+    h('span', {}, S.demo ? 'Preview with a fake network' : 'Private network only'), h('span', { className: 'grow' }),
+    S.reveal ? h('button', { onclick: () => run('reveal', 'reveal', { on: false }) }, 'Hide now') : h('button', { onclick: reveal }, 'Show addresses'));
   $('#app').replaceChildren(h('div', { className: 'shell', 'data-view': view }, band, triad(), h('div', { className: 'body' },
-    h('nav', { 'aria-label': '메뉴' }, Object.entries(VIEWS).map(([k, [t]]) => h('button', { 'aria-current': k === view ? 'page' : null, onclick: () => { view = k; render(); } }, t)),
-      h('button', { className: 'end', onclick: logout }, '로그아웃')), VIEWS[view][1]())));
+    h('nav', { 'aria-label': 'Main' }, Object.entries(VIEWS).map(([k, [t]]) => h('button', { 'aria-current': k === view ? 'page' : null, onclick: () => go(k) }, t)),
+      h('button', { className: 'end', onclick: logout }, 'Log out')), VIEWS[view][1]())));
   if ($('.paper')) $('.paper').dataset.id = sel;
   if (same) for (const [id, v] of keep) { const e = document.getElementById(id); if (e) e[e.type === 'checkbox' ? 'checked' : 'value'] = v; }
   if (was === view) for (const [q, y] of top) if ($(q)) $(q).scrollTop = y;
   if (focus && document.getElementById(focus)) document.getElementById(focus).focus({ preventScroll: true });
 }
 
-// ---------- 자동 잠금 ----------
+// ---------- Auto-lock and resume ----------
 for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => {
   if (S && Date.now() - touched > 60000) { touched = Date.now(); api('touch', {}).catch(fail); }
 }, { passive: true });
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { hiddenAt = Date.now(); $('#cover').hidden = false; document.body.classList.add('covered'); return; }
-  if (S && Date.now() - hiddenAt > 60000) logout();
-  else if (S) refresh();
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden) {
+    hiddenAt = Date.now(); $('#cover').hidden = false; document.body.classList.add('covered');
+    if (S) saveDraft();
+    return;
+  }
+  if (S && Date.now() - hiddenAt > 60000) await logout();
+  else if (S) { refresh(); poll(); }
   $('#cover').hidden = true;
   document.body.classList.remove('covered');
 });
@@ -279,5 +474,8 @@ setInterval(() => {
   if (document.hidden) { if (Date.now() - hiddenAt > 60000) logout(); } else if (!busy) refresh();
 }, 30000);
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
-api('state').then(setState).catch(e => showLogin(e.code === 401 ? '' : e.message));
+(async () => {
+  if (bridge) { try { padId = (await native('info')).pad || null; } catch { /* use the password */ } }
+  else if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  try { setState(await api('state')); if (view === 'program') poll(); } catch (e) { showLogin(e.need ? '' : e.message); }
+})();

@@ -1,7 +1,7 @@
-"""이 서버만을 위한 TLS 인증서. openssl 명령을 쓴다.
+"""TLS certificate for this server only. Uses the openssl command.
 
-iPad 가 신뢰할 임시 인증 기관(CA)을 만들어 서버 인증서 하나에 서명한 뒤 CA 개인 키를 지운다.
-그래서 누가 이 컴퓨터를 훔쳐도 iPad 를 속일 다른 인증서를 더 만들 수 없다.
+A temporary certificate authority (CA) signs one server certificate, then its private key is deleted.
+Even someone who steals this computer cannot issue another certificate that your iPad would trust.
 """
 import os
 import shutil
@@ -20,7 +20,7 @@ def names(ip):
 def make(path, ip):
     exe = shutil.which('openssl')
     if not exe:
-        raise RuntimeError('openssl 명령이 필요합니다. (Windows 는 Git for Windows 에 들어 있습니다)')
+        raise RuntimeError('The openssl command is required. (On Windows it comes with Git for Windows.)')
     dns, ips = names(ip)
     san = ','.join(['DNS:' + d for d in dns] + ['IP:' + i for i in ips])
     conf = f'''[req]
@@ -42,7 +42,7 @@ subjectAltName={san}
 
     def run(*a, cwd):
         subprocess.run([exe, *a], cwd=cwd, check=True, capture_output=True)
-    # mkdtemp 는 0700 이므로 개인 키가 잠시도 다른 사용자에게 보이지 않는다
+    # mkdtemp uses mode 0700, so other users never see the private keys, even briefly
     with tempfile.TemporaryDirectory(dir=path) as d:
         with open(os.path.join(d, 'c.cnf'), 'w', encoding='utf-8') as f:
             f.write(conf)
@@ -62,7 +62,7 @@ subjectAltName={san}
 
 
 def ensure(path, ip, renew=False):
-    """인증서가 없거나, 만료가 가깝거나, 요청하면 새로 만든다. (새로 만들었는가, 인증서에 적힌 ip)"""
+    """Create the certificate if missing, close to expiry, or requested. Returns (created, ip in certificate)."""
     crt = os.path.join(path, 'srv.crt')
     if not renew and os.path.exists(crt):
         r = subprocess.run([shutil.which('openssl') or 'openssl', 'x509', '-checkend', '604800', '-noout', '-in', crt],
@@ -74,7 +74,8 @@ def ensure(path, ip, renew=False):
     return True, ip
 
 
-def fingerprint(path):
+def fingerprint(path, name='srv.crt'):
+    """SHA-256 of a certificate. The iPad app pins the one for srv.crt."""
     r = subprocess.run([shutil.which('openssl'), 'x509', '-noout', '-fingerprint', '-sha256', '-in',
-                        os.path.join(path, 'ca.crt')], capture_output=True, text=True, check=True)
+                        os.path.join(path, name)], capture_output=True, text=True, check=True)
     return r.stdout.strip().split('=', 1)[1]

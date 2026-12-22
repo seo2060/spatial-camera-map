@@ -12,9 +12,9 @@ https://seo2060.github.io/spatial-camera-map/
 
 카메라 랜드마크 EKF-SLAM, LiDAR 점유 격자와 스캔 정합, 입자 필터(AMCL)로 자율주행 차의 위치를 추정합니다. 보행자·빙판·눈부심·GPS 속임·공사 구간·위치 납치 같은 돌발 변수를 물리·통계로 분석합니다. Python 시뮬레이션이 WebSocket 으로 three.js 뷰어(테슬라 FSD 스타일)에 실시간으로 보내고, 서버 없이 실험 결과를 재생할 수도 있습니다. 보고서와 결과: [`drive_sim/README.md`](drive_sim/README.md), 뷰어: `drive_sim/index.html`.
 
-## 로봇 보안 서버 (`robot_guard/`)
+## Robot Guard (`robot_guard/`)
 
-같은 Wi-Fi 의 로봇 하드웨어를 찾아 승인하고, 보안 약점을 점검하고, 서명된 명령만 로봇에 보내게 하는 HTTPS 서버와 비밀번호로 잠긴 iPad 앱입니다. 로그인하면 프라이버시 모드로 시작합니다. 설명과 한계: [`robot_guard/README.md`](robot_guard/README.md).
+A private server and iPad app that find the robot hardware on your own Wi-Fi, check approved devices for weak spots, and let you write and run programs on them. Face ID or a password unlocks it, and privacy mode is on from the start. Setup and limits: [`robot_guard/README.md`](robot_guard/README.md).
 
 ## 인지 파이프라인
 

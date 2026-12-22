@@ -1,118 +1,172 @@
-# 로봇 가드: 내 네트워크의 로봇 하드웨어를 찾고 지키는 서버
+# Robot Guard
 
-같은 Wi-Fi 에 있는 기기를 찾아 내 로봇을 승인하고, 보안 약점을 점검하고, 로봇 프로그램이 승인된 하드웨어에만 서명된 명령을 보내게 합니다. 화면은 비밀번호로 잠긴 기밀 문서철 모양이며 iPad 홈 화면에 설치해 씁니다.
+Find the robot hardware on your own network, approve what is yours, check it for weak spots, and write and run programs on it from an iPad. Everything runs on your own server; nothing goes to the cloud.
 
-![기기 화면](results/devices.png)
+![Program page](results/program.png)
 
-화면 위쪽의 세 칸은 정보 보안의 CIA 3요소인 기밀성(Confidentiality), 무결성(Integrity), 가용성(Availability)입니다. 미국 중앙정보국과는 관계없고 그 기관의 표장도 쓰지 않습니다.
+The three cells at the top are the CIA triad of information security: Confidentiality, Integrity and Availability. This project has no connection to the U.S. agency and does not use its emblem.
 
-## 구조
+## How it fits together
 
 ```
-iPad (홈 화면 앱) ──HTTPS──> 서버 (노트북·라즈베리파이) ──찾기·점검──> 내 네트워크의 기기
-                                  │ 승인 기기 목록과 기기 키
-                                  ▼
-                         로봇 프로그램 (link.py) ──서명된 명령──> 로봇 (Receiver)
+iPad app ──HTTPS, pinned certificate──> your server (laptop or Raspberry Pi) ──scan, check──> devices on your Wi-Fi
+ Face ID + Secure Enclave key                     │
+                                                  ├── SSH, key you installed ──> run programs on approved devices
+                                                  └── link.py, signed commands ──> robot joints
 ```
 
-iPad 의 웹 앱은 네트워크를 직접 훑을 수 없어서, 찾기와 점검은 같은 Wi-Fi 의 컴퓨터가 합니다.
+## 1. Start the server
 
-## 시작하기
-
-필요한 것: Python 3.8 이상, `openssl` 명령. pip 설치는 필요 없습니다(궤적 예제 `arm_demo.py` 만 NumPy·SciPy 사용).
+You need Python 3.8 or later, the `openssl` command, and the OpenSSH client for remote access. There is nothing to install with pip (only `arm_demo.py` uses NumPy and SciPy).
 
 ```
 cd robot_guard
-python3 server.py --demo     # 가짜 네트워크로 미리 보기: https://localhost:8443 (비밀번호 demo-password)
-python3 server.py            # 실제 사용. 처음 실행할 때 12자 이상의 비밀번호를 정한다
+python3 server.py --demo     # preview with a fake network: https://localhost:8443, password demo-password
+python3 server.py            # real use; asks you to choose a password the first time
 ```
 
-### iPad 에 설치
+The server prints its address and a fingerprint. You need both in the next step.
 
-1. 서버가 알려 준 `~/.robot_guard/ca.crt` 를 iPad 로 옮깁니다(AirDrop 이나 케이블). 개인 키가 아니라 공개해도 되는 파일이지만, 바꿔치기를 막으려면 직접 옮기는 것이 안전합니다.
-2. 설정에 뜨는 **프로파일이 다운로드됨**을 눌러 설치합니다.
-3. 설정 > 일반 > 정보 > **인증서 신뢰 설정**에서 Robot Guard 를 켭니다.
-4. Safari 에서 서버가 알려 준 `https://…local:8443` 을 엽니다. 경고 없이 열려야 합니다.
-5. 공유 > **홈 화면에 추가**.
-
-인증서는 이 서버 하나에만 쓰이며 397일 뒤 끝납니다. 서명에 쓴 CA 개인 키는 만들자마자 지웁니다. 더 쓰지 않으면 설정 > 일반 > VPN 및 기기 관리에서 프로파일을 지우세요.
-
-### 로봇에 연결
-
-기기를 승인한 뒤 **기기 키 보기**의 키를 로봇에, **로봇 연결 > 토큰 발급**의 토큰을 제어 프로그램에 넣습니다.
+To keep it running on a Raspberry Pi, set the password once as above, then save this as `~/.config/systemd/user/robot-guard.service` with your own path, and run `systemctl --user enable --now robot-guard` and `loginctl enable-linger`:
 
 ```
-python3 arm_demo.py receive                                                               # 로봇 쪽
-python3 arm_demo.py send --url https://이름.local:8443 --ca ~/.robot_guard/ca.crt --name "내 로봇팔"   # 제어 쪽
+[Unit]
+Description=Robot Guard
+[Service]
+ExecStart=/usr/bin/python3 %h/spatial-camera-map/robot_guard/server.py
+Restart=on-failure
+RestartSec=10
+[Install]
+WantedBy=default.target
 ```
 
-`robot_arm/` 의 5차 궤적을 50 Hz 로 보냅니다. 실제 서보는 `Receiver` 의 `on_move` 와 `on_stop` 에 구동 코드를 넣어 연결합니다. 관절 범위(`limits`), 최대 속도(`v_max`), 시작 자세(`q0`)를 실제 로봇에 맞추세요.
+## 2. Install the iPad app
 
-## 프라이버시 모드가 하는 일과 못 하는 일
+The app is in `ios/RobotGuard.swiftpm`. Apple controls how apps get onto an iPad, so pick the route that suits you:
 
-로그인하는 순간 켜집니다. 주소를 보려면 비밀번호를 다시 넣어야 하고 60초 뒤 저절로 가려집니다.
+| Route | You need | Result |
+| --- | --- | --- |
+| Xcode | A Mac and a free Apple Account | Own icon on the Home Screen. Reinstall every 7 days, or yearly with a paid developer account |
+| Swift Playgrounds | Only the iPad | Runs inside Swift Playgrounds. A separate icon needs TestFlight |
+| Safari, Add to Home Screen | Only the iPad | Own icon, full screen, no expiry. Password login only, no Face ID |
 
-| 하는 일 | 못 하는 일 |
+**Xcode:** open `RobotGuard.swiftpm`, choose your team under Signing, connect the iPad and press Run. The iPad asks you to turn on Developer Mode.
+
+**Swift Playgrounds:** copy the `RobotGuard.swiftpm` folder to the iPad with AirDrop or Files, open it and press Run.
+
+**Safari:** copy `~/.robot_guard/ca.crt` to the iPad and install the profile in Settings. Turn it on in Settings > General > About > Certificate Trust Settings. Open the server address in Safari, then Share > Add to Home Screen.
+
+First run of the app:
+
+1. Enter the server address and allow Local Network access.
+2. Compare the fingerprint with the server's screen. The app then trusts only that certificate.
+3. Log in with the password, open **Access** and choose **Pair this iPad**. From then on Face ID unlocks it.
+
+### Pick up where you left off
+
+The app reopens on the same page and device. Drafts are saved on your server as you type. A running program keeps going while the app is closed or locked, for up to 30 minutes, and its output is there when you return.
+
+## 3. Get full access to your devices
+
+"Admin access" is full control of **your approved devices**: show addresses, issue keys, and run any program as the login you choose. It needs Face ID or the password and ends after 15 minutes.
+
+1. **Devices > Scan network**, select your device and approve it.
+2. **Remote access > Set up**. Enter the login name you use on it.
+3. Log in to the device yourself and run the command shown. It adds this server's key.
+4. Compare the device's fingerprint and connect.
+5. Open **Program**, write Python or shell, and press Run.
+
+Access comes from step 3: you, the owner, let the server in. There is no way to reach a device whose owner has not done this, and no feature that guesses passwords or bypasses a login. Programs have the rights of the login name you chose; use one without `sudo` where you can.
+
+ESP32 and Arduino boards do not run SSH. Program them through the computer they are plugged into, or give them their own `link.py`-style receiver.
+
+### Move a robot arm from Python
+
+```
+python3 arm_demo.py receive                     # on the robot
+python3 arm_demo.py send --url https://NAME.local:8443 --ca ~/.robot_guard/ca.crt --name "My robot arm"
+```
+
+This sends the quintic trajectory from `robot_arm/` at about 50 Hz. Use **Show device key** for the robot and **Issue token** for the sender. To drive real servos, put your code in `on_move` and `on_stop` of `Receiver`, and set `limits`, `v_max` and `q0` to match the robot.
+
+## Apple security features used
+
+| Feature | Use |
 | --- | --- |
-| 기기의 IP·MAC·이름을 서버에서부터 가리고 가명만 보냄 | iPad 의 IP 자체를 바꾸거나 없애기 |
-| 접속한 iPad 의 IP 를 기록하지 않음 | 공유기·통신사가 접속을 보는 것을 막기 |
-| 외부 서버와 통신하지 않음 (CSP 로도 차단) | 다른 앱과 웹사이트의 추적을 막기 |
-| iPad 에 기기 정보를 저장하지 않음 | |
+| Secure Enclave | Holds the login key. It cannot be copied off the iPad |
+| Face ID, Touch ID or passcode | Required each time that key signs |
+| Keychain (this device only) | Holds the server address and certificate pin; not in backups to other devices |
+| Certificate pinning | The app refuses any other server, even one with a valid certificate |
+| Local Network permission | You decide whether the app may use the network |
+| App switcher cover | Hides the screen when you leave the app |
 
-**"추적이 전혀 안 되는" 상태는 만들 수 없습니다.** 오른쪽 칸은 iPad 의 비공개 Wi-Fi 주소, IP 주소 추적 제한, 비공개 릴레이, VPN 으로 줄일 수 있고, 앱의 프라이버시 화면에 켜는 방법이 있습니다.
+## Privacy mode: what it does and does not do
 
-## 막는 위협
+It turns on when you log in. Showing addresses needs admin access and ends after 60 seconds.
 
-| 위협 | 대응 |
+| Does | Does not |
 | --- | --- |
-| 비밀번호 추측 | scrypt 저장, 5번 틀리면 30초부터 두 배씩 늘어나는 차단 |
-| 통신 엿보기·가짜 서버 | TLS 1.2 이상, 전용 인증서 |
-| 다른 웹사이트의 요청 위조 | Origin·Host 검사, SameSite=Strict 쿠키 |
-| 주소를 가로챈 가짜 로봇 | MAC 비교로 경고하고 연결에서 제외, 로봇도 키로 자기 신원을 증명 |
-| 명령 위조·수정·재전송 | HMAC-SHA256 서명, 연결마다 새 난수, 순번 |
-| 잘못된 명령 | 관절 범위·속도·숫자 검사, 0.3초 감시 정지 |
-| 기록 조작 | 해시 사슬: 고치거나 지우면 화면에 경고 |
+| Hides IP, MAC and names on the server, before they reach the iPad | Change or remove the iPad's own IP address |
+| Never logs the iPad's IP address | Stop the router or provider from seeing connections |
+| Talks to no outside server | Stop tracking by other apps and websites |
 
-### 한계
+**No app can make an iPad untraceable.** Private Wi-Fi Address, Limit IP Address Tracking, Private Relay and a VPN reduce tracking; the Privacy page explains how to turn them on.
 
-- **비상 정지 장치가 아닙니다.** 네트워크로 멈추는 기능은 실패할 수 있습니다. 전원을 끊는 물리 버튼을 따로 두세요.
-- 관절 명령은 서명되지만 암호화되지 않아 같은 네트워크에서 엿볼 수 있습니다.
-- 서버 컴퓨터를 장악한 사람은 막지 못합니다. `~/.robot_guard` 는 파일 권한으로만 보호하므로 디스크 암호화를 켜세요.
-- MAC 주소는 흉내 낼 수 있습니다. 그래서 MAC 은 경고에만 쓰고 명령은 키로 확인합니다.
-- 점검은 TCP 포트 15개만 봅니다. ROS 2(DDS, UDP), 약한 비밀번호, 펌웨어 취약점은 찾지 못합니다. "위험 없음"은 안전하다는 보증이 아닙니다.
-- 절전 중이거나, 기기 간 통신을 막은 Wi-Fi(학교·카페·게스트망)의 기기는 찾지 못합니다.
+## Threats covered
 
-## 윤리적 딜레마를 다루는 방법
-
-보안 점검 도구는 공격 도구로도 쓰일 수 있습니다. 이 딜레마를 없앨 수는 없지만, 규칙을 안내문이 아니라 코드로 만들어 남용을 어렵게 했습니다.
-
-| 딜레마 | 코드로 정한 규칙 |
+| Threat | Defense |
 | --- | --- |
-| 같은 Wi-Fi 의 남의 기기도 보인다 | 승인 전에는 점검 거부. 남의 기기는 파일에 쓰지 않고 로그아웃하면 지움 |
-| 승인한 주소를 나중에 남의 기기가 쓸 수 있다 | 점검 직전에 MAC 을 다시 확인하고 다르면 거부 |
-| 약점 정보는 공격에도 쓰인다 | 포트가 열렸는지만 보고, 침입은 시도하지 않으며 고치는 방법을 보여 줌 |
-| 관리자가 몰래 쓸 수 있다 | 점검·주소 보기·차단을 모두 변조 감지 기록에 남김 |
-| 익명성은 책임을 흐린다 | 신원과 주소는 가리되 행동 기록은 남김 |
+| Password guessing | scrypt; after 5 wrong tries a lockout that doubles from 30 seconds |
+| Eavesdropping, fake server | TLS 1.2 or later, pinned certificate |
+| Stolen login message | One-time challenge tied to this server and purpose |
+| Forged requests from other sites | Origin and Host checks, SameSite=Strict cookie |
+| Fake device at a known address | MAC warning, pinned SSH host key, device proves its key |
+| Forged, altered or replayed robot commands | HMAC-SHA256, fresh random values, sequence numbers |
+| Bad robot commands | Joint, speed and number checks; stops after 0.3 s of silence |
+| Lost iPad | Remove it on the Access page; it is signed out at once |
+| Altered log | Hash chain; edits and deletions show a warning |
 
-소유 확인은 사용자의 정직함에 기댑니다. 학교나 회사 네트워크에서는 관리자에게 먼저 허락을 받으세요.
+### Limits
 
-## 검사
+- **This is not an emergency stop.** Network stops can fail. Use a physical button that cuts the robot's power.
+- Stop and Block hang up the program's terminal. A program that ignores SIGHUP or starts a background process can keep running.
+- Whoever controls the server computer controls your devices: the SSH keys are in `~/.robot_guard`, protected only by file permissions. Turn on disk encryption, and never put this folder in a shared or synced location.
+- `link.py` commands are signed but not encrypted.
+- The check covers 15 TCP ports. It does not find ROS 2 (DDS over UDP), weak passwords or firmware flaws. "No high risks" is not a guarantee.
+- Sleeping devices, and Wi-Fi that isolates clients (schools, cafes, guest networks), do not show up in a scan.
+
+## Ethics, enforced in code
+
+A security tool can also be misused. That dilemma cannot be removed, but these rules are in the code rather than in a notice.
+
+| Dilemma | Rule |
+| --- | --- |
+| A scan also shows other people's devices | They cannot be checked, are never saved, and are cleared at logout |
+| Full access is powerful | Works only where the owner installed the key; expires after 15 minutes |
+| An approved address may later belong to someone else | Identity is checked again before every check and connection |
+| Knowing a weakness helps attackers too | Only looks for open ports and explains the fix |
+| Anonymity weakens accountability | Addresses are hidden, but actions are logged |
+
+Ownership relies on your honesty. On a school or work network, get the administrator's permission first.
+
+## Tests
 
 ```
-python3 tests.py      # 39개 항목. 실제 네트워크를 건드리지 않고 이 컴퓨터 안에서만 돈다
+python3 tests.py      # 58 checks on this computer only; includes a real SSH server if sshd is installed
 ```
 
-화면은 Chromium 의 iPad Pro 11 크기로 확인했습니다. 실제 iPad 의 인증서 설치와 홈 화면 앱, 실제 가정용 Wi-Fi 찾기, 실제 로봇 구동은 아직 확인하지 못했습니다.
+The interface was tested in Chromium at iPad Pro 11 size, with a stand-in for Face ID. **Not tested yet:** the Swift app has only been checked for syntax, because building it needs Apple's tools. A real iPad, a home Wi-Fi scan and a real robot are also untested.
 
-## 파일
+## Files
 
-| 파일 | 내용 |
+| File | Contents |
 | --- | --- |
-| `server.py` | HTTPS 서버, 로그인, API |
-| `netscan.py` | 기기 찾기, 제조사, 포트 점검, 데모 네트워크 |
-| `store.py` | 비밀번호, 승인 기기, 변조 감지 기록 |
-| `certs.py` | 전용 인증서 |
-| `link.py` | 로봇 프로그램용 서명 통신 |
-| `arm_demo.py` | `robot_arm` 궤적 전송 예제 |
-| `web/` | iPad 화면 |
-| `oui.json` | 제조사별 MAC 앞자리. IEEE 공개 목록에서 추림 ([oui-data](https://github.com/silverwind/oui-data) 2.1.85, BSD-2-Clause) |
+| `server.py` | HTTPS server, login, admin access, API |
+| `netscan.py` | Discovery, vendors, port check, demo network |
+| `remote.py` | SSH access and running programs |
+| `store.py` | Password, approved devices, paired iPads, log |
+| `certs.py` | The server's certificate |
+| `link.py`, `arm_demo.py` | Signed robot commands and an example |
+| `web/` | Interface shown in the app and in Safari |
+| `ios/RobotGuard.swiftpm` | Native iPad app |
+| `oui.json` | MAC prefixes by vendor, from the public IEEE list through [oui-data](https://github.com/silverwind/oui-data) 2.1.85 (BSD-2-Clause) |

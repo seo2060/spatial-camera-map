@@ -1,12 +1,12 @@
-"""로봇 프로그램 쪽 연결: 승인된 기기만 찾고, 서명된 명령만 주고받는다.
+"""Connection for robot programs: finds approved devices only and exchanges signed commands only.
 
-제어 컴퓨터:   guard = Guard('https://이름.local:8443', token, 'ca.crt');  arm = guard.device('내 로봇팔')
+Control computer:  guard = Guard('https://NAME.local:8443', token, 'ca.crt');  arm = guard.device('My robot arm')
               with Link(arm['ip'], arm['key'], guard=guard) as link: link.send([q1..q6])
-로봇(라즈베리파이 등):   Receiver(key, on_move, on_stop, limits=...).serve()
+Robot (Raspberry Pi etc.):  Receiver(key, on_move, on_stop, limits=...).serve()
 
-막는 것: 키가 없는 사람의 명령, 명령 고치기, 녹음한 명령 다시 보내기, 가짜 로봇.
-막지 않는 것: 엿보기. 관절각은 암호화하지 않는다.
-이것은 비상 정지 장치가 아니다. 실제 로봇에는 전원을 끊는 물리 비상 정지 버튼이 반드시 있어야 한다.
+Blocks: commands from anyone without the key, altered commands, replayed commands, fake robots.
+Does not block: eavesdropping. Joint angles are not encrypted.
+This is not an emergency stop. A real robot must have a physical button that cuts its power.
 """
 import hashlib
 import hmac
@@ -29,7 +29,7 @@ class LinkError(Exception):
 
 
 class Guard:
-    """로봇 가드 서버에서 승인 기기 목록을 읽는다. 차단 상태이거나 서버에 닿지 않으면 실패한다(안전한 쪽)."""
+    """Reads approved devices from the Robot Guard server. Fails safe if blocked or unreachable."""
 
     def __init__(self, url, token, ca):
         self.url, self.token = url.rstrip('/'), token
@@ -44,13 +44,13 @@ class Guard:
         except urllib.error.HTTPError as e:
             raise LinkError(json.load(e).get('error', str(e)))
         except OSError as e:
-            raise LinkError(f'로봇 가드 서버에 연결할 수 없습니다: {e}')
+            raise LinkError(f'Cannot reach the Robot Guard server: {e}')
 
     def device(self, name):
         for d in self.devices():
             if d['name'] == name:
                 return d
-        raise LinkError(f'승인된 기기가 아닙니다: {name}')
+        raise LinkError(f'Not an approved device: {name}')
 
 
 def _sign(key, *parts):
@@ -62,7 +62,7 @@ def _put(s, obj):
 
 
 class _Reader:
-    """한 줄 전체에 시간 제한을 건다: 한 바이트씩 흘려보내 감시 시간을 피하는 것을 막는다."""
+    """Puts one time limit on a whole line, so sending a byte at a time cannot dodge the watchdog."""
 
     def __init__(self, s):
         self.s, self.buf = s, b''
@@ -72,21 +72,21 @@ class _Reader:
         while b'\n' not in self.buf:
             left = end - time.monotonic()
             if left <= 0:
-                raise LinkError('응답 시간이 지났습니다.')
+                raise LinkError('Timed out waiting for a reply.')
             self.s.settimeout(left)
             b = self.s.recv(4096)
             if not b:
-                raise LinkError('연결이 끊겼습니다.')
+                raise LinkError('The connection was closed.')
             self.buf += b
             if len(self.buf) > MAX_LINE:
-                raise LinkError('메시지가 너무 깁니다.')
+                raise LinkError('The message is too long.')
         line, self.buf = self.buf.split(b'\n', 1)
         try:
             d = json.loads(line)
         except ValueError:
             d = None
         if not isinstance(d, dict):
-            raise LinkError('잘못된 메시지입니다.')
+            raise LinkError('Invalid message.')
         return d
 
 
@@ -106,7 +106,7 @@ class Link:
             h = self.f.get(2)
             self.sid = f'{cn}|{h.get("dn")}'
             if not _same(h.get('sig'), _sign(key, 'hello', self.sid)):
-                raise LinkError('로봇의 신원을 확인할 수 없습니다. 키가 다르거나 가짜 로봇입니다.')
+                raise LinkError('Cannot verify the robot. The key is different or the robot is fake.')
         except BaseException:
             self.s.close()
             raise
@@ -115,19 +115,19 @@ class Link:
             threading.Thread(target=self._watch, args=(guard, ip, recheck), daemon=True).start()
 
     def _watch(self, guard, ip, dt):
-        """보내는 동안 계속 확인: 차단하거나 승인을 취소하면 곧바로 연결을 끊는다."""
+        """Keep checking while sending: blocking or removing the device closes the connection at once."""
         while not self.done.wait(dt):
             try:
                 if not any(d['ip'] == ip and d['key'] == self.key for d in guard.devices()):
-                    raise LinkError('기기 승인이 취소되었습니다.')
+                    raise LinkError('The device approval was removed.')
             except LinkError as e:
                 self.why = str(e)
                 self.close()
 
     def send(self, q):
-        """관절 목표(rad)를 보내고 로봇의 서명된 답을 기다린다."""
+        """Send joint targets (rad) and wait for the robot's signed reply."""
         if self.done.is_set():
-            raise LinkError(self.why or '연결이 닫혔습니다.')
+            raise LinkError(self.why or 'The connection is closed.')
         self.seq += 1
         p = json.dumps([float(x) for x in q])
         try:
@@ -138,10 +138,10 @@ class Link:
             raise LinkError(self.why or str(e))
         if not _same(r.get('sig'), _sign(self.key, 'ack', self.sid, str(self.seq), str(r.get('err')))):
             self.close()
-            raise LinkError('로봇의 답이 위조되었습니다.')
+            raise LinkError("The robot's reply was forged.")
         if r.get('err'):
             self.close()
-            raise LinkError(f'로봇이 명령을 거부했습니다: {r["err"]}')
+            raise LinkError(f'The robot refused the command: {r["err"]}')
 
     def close(self):
         self.done.set()
@@ -159,10 +159,10 @@ class Link:
 
 
 class Receiver:
-    """로봇 쪽 참조 구현. on_move(q) 에 서보 구동 코드를, on_stop() 에 정지 코드를 넣는다.
+    """Reference robot side. Put servo code in on_move(q) and stop code in on_stop().
 
-    limits: 관절별 (최소, 최대) rad.  v_max: 최대 속도 rad/s.  q0: 시작할 때의 실제 관절각.
-    명령이 watchdog 초 동안 끊기거나, 하나라도 잘못되면 멈춘다. 한 번에 제어자 한 명만 받는다.
+    limits: (min, max) rad per joint.  v_max: top speed in rad/s.  q0: actual joint angles at start.
+    Stops if commands pause for `watchdog` seconds or any command is invalid. Accepts one controller at a time.
     """
 
     def __init__(self, key, on_move, on_stop, limits, q0, v_max=2.0, watchdog=0.3, bind='0.0.0.0', port=PORT):
@@ -173,13 +173,13 @@ class Receiver:
 
     def _bad(self, q, dt):
         if not isinstance(q, list) or len(q) != len(self.limits):
-            return '관절 수가 다름'
+            return 'wrong number of joints'
         if not all(type(x) in (int, float) and math.isfinite(x) for x in q):
-            return '숫자가 아님'
+            return 'not a number'
         if any(not lo <= x <= hi for x, (lo, hi) in zip(q, self.limits)):
-            return '관절 범위를 벗어남'
+            return 'outside the joint limits'
         if any(abs(a - b) > self.v_max * dt + 1e-6 for a, b in zip(q, self.q)):
-            return '너무 빠름'
+            return 'too fast'
         return ''
 
     def handle(self, c):
@@ -194,7 +194,7 @@ class Receiver:
                 p = m.get('q')
                 if m.get('seq') != seq + 1 or not isinstance(p, str) or \
                         not _same(m.get('sig'), _sign(self.key, 'move', sid, str(seq + 1), p)):
-                    return                      # 서명이 틀리거나 순서가 다르면 답 없이 끊는다
+                    return                      # wrong signature or order: hang up without replying
                 seq += 1
                 now = time.monotonic()
                 q = json.loads(p)
