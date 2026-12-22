@@ -27,7 +27,7 @@ python3 server.py --demo     # preview with a fake network: https://localhost:84
 python3 server.py            # real use; asks you to choose a password the first time
 ```
 
-**On Windows:** install Python from python.org (tick "Add to PATH"), and install Git for Windows, which provides the `openssl` command the certificate needs. Then run `py server.py`, or double-click `dist\launchers\start.bat`. Remote control of other hosts needs the built-in OpenSSH client (Settings > Apps > Optional features). The ready-to-run package under `dist/` has double-click launchers for every system.
+**On Windows:** install Python from python.org (tick "Add to PATH"), and install Git for Windows, which provides the `openssl` command the certificate needs. Then run `py server.py`, or double-click `dist\launchers\start.bat`. Remote control of other hosts needs the built-in OpenSSH client (Settings > Apps > Optional features). The ready-to-run package under `dist/` has double-click launchers for every system. For a proper Windows **installer** (Start Menu / Desktop icons, uninstaller), run `dist/windows/build.sh` to build `RobotGuardSetup.exe` with NSIS; it installs per-user and uses the system Python (it is not a frozen stand-alone `.exe`).
 
 The server prints its address and a fingerprint. You need both in the next step.
 

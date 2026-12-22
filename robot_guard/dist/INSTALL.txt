@@ -16,6 +16,9 @@ What you need
 
 Run it
 ------
+Windows:  easiest is the installer RobotGuardSetup.exe (built by
+          dist/windows/build.sh) - it adds a Start Menu and Desktop icon and
+          checks for Python. Or, from this folder, double-click "start.bat".
 macOS:    double-click "Start Robot Guard.command".
           (To try it safely first, double-click "Preview (demo).command".)
           The first time, macOS may say the file is from an unidentified
