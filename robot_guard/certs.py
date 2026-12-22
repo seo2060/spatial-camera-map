@@ -12,15 +12,36 @@ import tempfile
 DAYS = '397'
 
 
+def openssl_exe():
+    """Find openssl on PATH, or in a standard Git for Windows install even if it is not on PATH."""
+    exe = shutil.which('openssl')
+    if exe:
+        return exe
+    if os.name == 'nt':
+        bases = [os.environ.get('ProgramFiles'), os.environ.get('ProgramFiles(x86)'),
+                 os.path.join(os.environ.get('LOCALAPPDATA', ''), 'Programs')]
+        for base in filter(None, bases):
+            for sub in (('Git', 'usr', 'bin'), ('Git', 'mingw64', 'bin')):
+                cand = os.path.join(base, *sub, 'openssl.exe')
+                if os.path.exists(cand):
+                    return cand
+    return None
+
+
+NEED_OPENSSL = ('The openssl command is required.\n'
+                'On Windows: install Git for Windows (https://git-scm.com/download/win) with the default '
+                'options, then close this window and start Robot Guard again.')
+
+
 def names(ip):
     host = socket.gethostname().split('.')[0].lower()
     return [host + '.local', 'localhost'], sorted({ip, '127.0.0.1'})
 
 
 def make(path, ip):
-    exe = shutil.which('openssl')
+    exe = openssl_exe()
     if not exe:
-        raise RuntimeError('The openssl command is required. (On Windows it comes with Git for Windows.)')
+        raise RuntimeError(NEED_OPENSSL)
     dns, ips = names(ip)
     san = ','.join(['DNS:' + d for d in dns] + ['IP:' + i for i in ips])
     conf = f'''[req]
@@ -65,7 +86,7 @@ def ensure(path, ip, renew=False):
     """Create the certificate if missing, close to expiry, or requested. Returns (created, ip in certificate)."""
     crt = os.path.join(path, 'srv.crt')
     if not renew and os.path.exists(crt):
-        r = subprocess.run([shutil.which('openssl') or 'openssl', 'x509', '-checkend', '604800', '-noout', '-in', crt],
+        r = subprocess.run([openssl_exe() or 'openssl', 'x509', '-checkend', '604800', '-noout', '-in', crt],
                            capture_output=True)
         if r.returncode == 0:
             with open(os.path.join(path, 'cert_ip')) as f:
@@ -76,6 +97,6 @@ def ensure(path, ip, renew=False):
 
 def fingerprint(path, name='srv.crt'):
     """SHA-256 of a certificate. The iPad app pins the one for srv.crt."""
-    r = subprocess.run([shutil.which('openssl'), 'x509', '-noout', '-fingerprint', '-sha256', '-in',
+    r = subprocess.run([openssl_exe() or 'openssl', 'x509', '-noout', '-fingerprint', '-sha256', '-in',
                         os.path.join(path, name)], capture_output=True, text=True, check=True)
     return r.stdout.strip().split('=', 1)[1]

@@ -5,6 +5,7 @@ Devices you have not approved (they may belong to family or neighbours) are neve
 import base64
 import hashlib
 import hmac
+import certs
 import json
 import os
 import secrets
@@ -89,7 +90,10 @@ class Store:
             for n, b in (('pub', base64.b64decode(p['pub'])), ('sig', raw), ('msg', msg.encode())):
                 with open(os.path.join(d, n), 'wb') as f:
                     f.write(b)
-            r = subprocess.run([shutil.which('openssl'), 'dgst', '-sha256', '-verify', 'pub', '-keyform', 'DER',
+            exe = certs.openssl_exe()
+            if not exe:
+                return False
+            r = subprocess.run([exe, 'dgst', '-sha256', '-verify', 'pub', '-keyform', 'DER',
                                 '-signature', 'sig', 'msg'], cwd=d, capture_output=True, timeout=10)
         return r.returncode == 0
 
