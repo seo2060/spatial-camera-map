@@ -527,7 +527,46 @@ function security() {
     ] : h('p', { className: 'note' }, 'No self-test has been run yet.')));
 }
 
-const VIEWS = { devices: ['Devices', devices], fleet: ['Fleet', fleet], program: ['Program', program], access: ['Access', access], security: ['Security', security], privacy: ['Privacy', privacy], log: ['Log', log] };
+// ---------- Defense: watch, block and keep a record of attackers hitting this server ----------
+let blockIp = '';
+let fw = '';                 // the firewall block list, shown after you ask for it
+function defense() {
+  const d = (S.defense || { sources: [], threshold: 8 });
+  const rows = d.sources || [];
+  const blocked = rows.filter(r => r.blocked);
+  const doBlock = () => { if (!blockIp.trim()) return; admin(async () => { const r = await api('block', { ip: blockIp }); blockIp = ''; setState(r); }); };
+  const doUnblock = ip => admin(async () => setState(await api('unblock', { ip })));
+  const showFirewall = () => admin(async () => { fw = (await api('defense/export', {})).firewall; render(); });
+  return h('div', { className: 'view' }, h('div', { className: 'text' },
+    h('section', {}, h('h1', {}, 'Defense'),
+      h('p', {}, 'This watches for abnormal access to this server — wrong passwords, forged requests, DNS rebinding, wrong tokens, tries to reach server files. After ' + d.threshold + ' tries from one address it blocks that address and records what it did, so you can block it at your firewall and report it.'),
+      h('p', { className: 'note' }, 'It only refuses incoming traffic. It never scans, reaches, or controls anyone else\u2019s computer \u2014 hacking back would be illegal. This is defense, not counter-attack.')),
+    h('section', {},
+      h('h2', {}, 'Block an address'),
+      h('div', { className: 'blockrow' },
+        h('input', { id: 'f-blockip', type: 'text', inputMode: 'decimal', placeholder: '192.168.0.42',
+          value: blockIp, oninput: e => { blockIp = e.target.value; } }),
+        h('button', { onclick: doBlock }, 'Block')),
+      h('p', { className: 'note' }, 'Your own computer is never blocked, and a good sign-in clears an address.')),
+    h('section', {},
+      h('div', { className: 'head-row' }, h('h2', {}, `Sources (${rows.length})`),
+        blocked.length ? h('button', { className: 'small', onclick: showFirewall }, 'Firewall block list') : null),
+      rows.length ? h('div', { className: 'scroll-x' }, h('table', { className: 'fleet' },
+        h('thead', {}, h('tr', {}, ['Address', 'Tries', 'What they tried', 'Last seen', ''].map(t => h('th', {}, t)))),
+        h('tbody', {}, rows.map(r => h('tr', {},
+          h('td', {}, h('code', {}, r.ip)),
+          h('td', {}, String(r.count)),
+          h('td', {}, (r.rules || []).join('; ')),
+          h('td', {}, when(r.last)),
+          h('td', {}, r.blocked
+            ? h('button', { className: 'small', onclick: () => doUnblock(r.ip) }, 'Unblock')
+            : h('span', { className: 'badge' }, 'watching'))))))) : h('p', { className: 'note' }, 'No abnormal access seen yet.')),
+    fw ? h('section', {}, h('h2', {}, 'Firewall block list'),
+      h('p', { className: 'note' }, 'Review, then run these on the server computer as Administrator (Windows) or root (Linux). They block only incoming traffic from these addresses.'),
+      h('pre', { className: 'wrap' }, fw)) : null));
+}
+
+const VIEWS = { devices: ['Devices', devices], fleet: ['Fleet', fleet], program: ['Program', program], access: ['Access', access], defense: ['Defense', defense], security: ['Security', security], privacy: ['Privacy', privacy], log: ['Log', log] };
 if (!VIEWS[view]) view = 'devices';
 function go(v) { view = v; remember(); render(); if (v === 'program') poll(); }
 function render() {

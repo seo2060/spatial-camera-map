@@ -9,6 +9,7 @@ import argparse
 import getpass
 import hashlib
 import http.server
+import ipaddress
 import json
 import os
 import secrets
@@ -41,9 +42,123 @@ COOKIE = '__Host-rg'
 
 
 class Err(Exception):
-    def __init__(self, code, msg, need=''):
+    def __init__(self, code, msg, need='', attack=''):
         super().__init__(msg)
         self.code, self.msg, self.need = code, msg, need       # need: 'login' or 'admin'
+        self.attack = attack                                   # if set, a defensive 'offence' to record
+
+
+class Watch:
+    """Defence: watches abnormal access to THIS server, blocks repeat offenders by source address, and
+    keeps a record (who, when, what they tried) so the operator can block them at the firewall and report.
+    It only ever refuses incoming traffic. It never reaches out to, scans, or controls anyone's computer —
+    hacking back would itself be illegal unauthorized access. Blocking is defence, not counter-attack."""
+    RULES = {'off-network': 'Connected from outside the private network',
+             'rebind': 'Wrong Host header (DNS rebinding)', 'csrf': 'Request forged from another site',
+             'password': 'Wrong password', 'token': 'Wrong program token',
+             'traversal': 'Tried to reach server files'}
+    CAP = 512
+
+    def __init__(self, clock, audit, window=600, threshold=8, ban=1800):
+        self.clock, self.audit = clock, audit
+        self.window, self.threshold, self.ban = window, threshold, ban
+        self.rec = {}       # ip -> record. In memory only, gone when the server stops
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def _local(ip):
+        return ip in ('127.0.0.1', '::1', 'localhost')        # never block this computer or the operator
+
+    def _rec(self, ip, now):
+        r = self.rec.get(ip)
+        if not r:
+            if len(self.rec) >= self.CAP:                      # drop the stalest record
+                old = min(self.rec, key=lambda k: self.rec[k]['last'])
+                if not self.rec[old]['manual'] and now >= self.rec[old]['auto_until']:
+                    self.rec.pop(old, None)
+            r = dict(count=0, first=now, last=now, firstw=time.time(), lastw=time.time(),
+                     rules=set(), auto_until=0, manual=False)
+            self.rec[ip] = r
+        return r
+
+    def offense(self, ip, rule):
+        if self._local(ip):
+            return
+        now = self.clock()
+        with self.lock:
+            r = self._rec(ip, now)
+            if r['count'] and now - r['last'] > self.window and not r['manual'] and now >= r['auto_until']:
+                r['count'], r['first'], r['firstw'], r['rules'] = 0, now, time.time(), set()
+            r['count'] += 1
+            r['last'], r['lastw'] = now, time.time()
+            r['rules'].add(rule)
+            if r['count'] >= self.threshold and r['auto_until'] <= now and not r['manual']:
+                r['auto_until'] = now + self.ban
+                self.audit('Attacker blocked', f'{ip}: {r["count"]} attempts ({", ".join(sorted(r["rules"]))})')
+
+    def hit(self, ip):
+        if self._local(ip):
+            return
+        now = self.clock()
+        with self.lock:
+            self._rec(ip, now)['last'] = now
+
+    def blocked(self, ip):
+        if self._local(ip):
+            return False
+        now = self.clock()
+        with self.lock:
+            r = self.rec.get(ip)
+            return bool(r and (r['manual'] or now < r['auto_until']))
+
+    def block(self, ip):
+        if self._local(ip):
+            raise Err(400, 'This computer cannot be blocked.')
+        now = self.clock()
+        with self.lock:
+            self._rec(ip, now)['manual'] = True
+        self.audit('Address blocked', ip)
+
+    def unblock(self, ip):
+        with self.lock:
+            r = self.rec.get(ip)
+            if r:
+                r['manual'], r['auto_until'] = False, 0
+        self.audit('Address unblocked', ip)
+
+    def clear(self, ip):
+        """A good sign-in from an address clears its offences, so the operator never blocks themselves."""
+        with self.lock:
+            r = self.rec.get(ip)
+            if r and not r['manual']:
+                self.rec.pop(ip, None)
+
+    def dossier(self):
+        now = self.clock()
+        with self.lock:
+            rows = sorted(self.rec.items(), key=lambda kv: kv[1]['lastw'], reverse=True)
+            return [dict(ip=ip, count=r['count'], first=int(r['firstw']), last=int(r['lastw']),
+                         rules=[self.RULES.get(x, x) for x in sorted(r['rules'])],
+                         blocked=bool(r['manual'] or now < r['auto_until']), manual=r['manual'])
+                    for ip, r in rows]
+
+    def export(self):
+        now = self.clock()
+        with self.lock:
+            ips = [ip for ip, r in self.rec.items() if r['manual'] or now < r['auto_until']]
+        out = ['# Robot Guard - block these source addresses at your OS firewall.',
+               '# They repeatedly sent abnormal or unauthorized requests to your server.',
+               '# Review them, then run as Administrator (Windows) or with sudo (Linux).',
+               '# This blocks incoming traffic only. It does not touch the other computer.', '']
+        if not ips:
+            out.append('# No addresses are blocked right now.')
+            return '\n'.join(out) + '\n'
+        out.append('REM Windows (Command Prompt as Administrator):')
+        out += [f'netsh advfirewall firewall add rule name="RobotGuard {ip}" dir=in action=block remoteip={ip}'
+                for ip in ips]
+        out += ['', '# Linux (root):']
+        out += [f'iptables -A INPUT -s {ip} -j DROP' for ip in ips]
+        return '\n'.join(out) + '\n'
 
 
 class App:
@@ -57,6 +172,7 @@ class App:
         self.scanned = None
         self.status_cache = {}  # alias -> status dict. In memory only
         self.fleet = None       # last command run across hosts. In memory only
+        self.watch = Watch(self.clock, self.st.audit)   # blocks repeat attackers, keeps a record
         self.lock = threading.RLock()
         self.scan_lock = threading.Lock()
 
@@ -85,14 +201,14 @@ class App:
         with self.lock:
             n, until = self.fails.get(peer, (0, 0))
             if now < until:
-                raise Err(429, f'Too many tries. Wait {int(until - now) + 1} seconds.')
+                raise Err(429, f'Too many tries. Wait {int(until - now) + 1} seconds.', attack='password')
             # count it as a failure first so parallel tries are counted too, and clear it if correct
             n += 1
             self.fails[peer] = (n, now + min(30 * 2 ** (n - 5), 3600) if n >= 5 else 0)
         if not self.st.check_password(b.get('password')):
             if n >= 5:
                 self.st.audit('Login blocked', f'{n} wrong passwords')
-            raise Err(401, 'Wrong password.')
+            raise Err(401, 'Wrong password.', attack='password')
         with self.lock:
             self.fails.pop(peer, None)
 
@@ -102,6 +218,7 @@ class App:
         now = self.clock()
         with self.lock:
             self.sessions[t] = dict(start=now, last=now, reveal=0, admin=0, pad=pad)     # starts in privacy mode
+        self.watch.clear(peer)     # a good sign-in clears this address, so the operator never self-blocks
         self.st.audit('Login', ('Paired iPad' if pad else 'Password') + ', privacy mode on')
         return t
 
@@ -171,7 +288,8 @@ class App:
                         token=bool(self.st.s['token']), reveal=max(0, int(s['reveal'] - now)), audit=log,
                         audit_ok=ok, demo=self.demo, admin=max(0, int(s['admin'] - now)), pad=s['pad'],
                         pads=[dict(id=k, name=p['name'], t=p['t']) for k, p in self.st.s['pads'].items()],
-                        fleet=self.fleet, selftest=self._selftest())
+                        fleet=self.fleet, selftest=self._selftest(),
+                        defense=dict(threshold=self.watch.threshold, sources=self.watch.dossier()))
 
     def _selftest(self):
         """The latest security self-test report written by audit.py, if any (read-only, defensive)."""
@@ -394,7 +512,7 @@ class App:
 
     # what each action needs. 'admin' asks for Face ID or the password again, then lasts 15 minutes
     NEEDS_ADMIN = {'/api/token', '/api/key', '/api/pair', '/api/unpair', '/api/ssh/setup', '/api/ssh/trust',
-                   '/api/run', '/api/fleet/run'}
+                   '/api/run', '/api/fleet/run', '/api/block', '/api/unblock', '/api/defense/export'}
 
     def act(self, path, b, s, peer, host):
         if path in self.NEEDS_ADMIN:
@@ -470,9 +588,22 @@ class App:
                 mac, d = self._find(b.get('id'), True)
             self.remote.stop(self.st.alias(mac), 'Stopped from the app.')
             self.st.audit('Program stopped', d['name'])
+        elif path == '/api/block':
+            self.watch.block(self._ip(b.get('ip')))
+        elif path == '/api/unblock':
+            self.watch.unblock(self._ip(b.get('ip')))
+        elif path == '/api/defense/export':
+            return dict(firewall=self.watch.export())
         else:
             raise Err(404, 'Not found.')
         return self.state(s, peer)
+
+    @staticmethod
+    def _ip(value):
+        try:
+            return str(ipaddress.ip_address(str(value).strip()))
+        except ValueError:
+            raise Err(400, 'Enter a valid IP address.')
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -513,10 +644,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return ''
 
     def handle_req(self, post):
+        peer = self.client_address[0]
         try:
-            peer = self.client_address[0]
+            if self.app.watch.blocked(peer):
+                self.app.watch.hit(peer)
+                raise Err(403, 'This address is blocked.')
             if not self.allow_peer(peer):
-                raise Err(403, 'Only clients on the same private network can connect.')
+                raise Err(403, 'Only clients on the same private network can connect.', attack='off-network')
             raw = b''
             if post:       # read the body even when refusing, or the browser never gets the error message
                 n = self.headers.get('Content-Length', '')
@@ -525,11 +659,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raw = self.rfile.read(int(n))
             host = self.headers.get('Host', '')
             if host not in self.hosts:            # stops DNS rebinding
-                raise Err(421, 'Use the address printed by the server.')
+                raise Err(421, 'Use the address printed by the server.', attack='rebind')
             body = {}
             if post:
                 if self.headers.get('Origin') != 'https://' + host or self.headers.get('X-RG') != '1':
-                    raise Err(403, 'The request came from another site.')     # stops CSRF
+                    raise Err(403, 'The request came from another site.', attack='csrf')     # stops CSRF
                 try:
                     body = json.loads(raw or b'{}')
                 except ValueError:
@@ -540,11 +674,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except RemoteError as e:
             self.reply(502, dict(error=str(e)))
         except Err as e:
+            if e.attack:
+                self.app.watch.offense(peer, e.attack)
             self.close_connection = True
             self.reply(e.code, dict(error=e.msg, need=e.need))
 
     def route(self, post, path, body, peer, host):
         app, tok = self.app, self.cookie()
+        if '..' in self.path or '%2e' in self.path.lower():        # path traversal probe
+            raise Err(404, 'Not found.', attack='traversal')
         if not post:
             if path in STATIC:
                 name, ctype = STATIC[path]
@@ -556,7 +694,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == '/api/robot/devices':
                 t = self.headers.get('Authorization', '')
                 if not t.startswith('Bearer ') or not app.st.check_token(t[7:]):
-                    raise Err(401, 'Wrong program token.')
+                    raise Err(401, 'Wrong program token.', attack='token')
                 return self.reply(200, app.robot_devices())
             if path == '/api/nonce':
                 return self.reply(200, dict(nonce=app.nonce()))

@@ -19,13 +19,15 @@ iPad app ──HTTPS, pinned certificate──> your server (laptop or Raspberry
 
 ## 1. Start the server
 
-You need Python 3.8 or later, the `openssl` command, and the OpenSSH client for remote access. There is nothing to install with pip (only `arm_demo.py` uses NumPy and SciPy).
+You need Python 3.8 or later, the `openssl` command, and the OpenSSH client for remote access. There is nothing to install with pip (only `arm_demo.py` uses NumPy and SciPy). It runs on Linux, macOS and **Windows**.
 
 ```
 cd robot_guard
 python3 server.py --demo     # preview with a fake network: https://localhost:8443, password demo-password
 python3 server.py            # real use; asks you to choose a password the first time
 ```
+
+**On Windows:** install Python from python.org (tick "Add to PATH"), and install Git for Windows, which provides the `openssl` command the certificate needs. Then run `py server.py`, or double-click `dist\launchers\start.bat`. Remote control of other hosts needs the built-in OpenSSH client (Settings > Apps > Optional features). The ready-to-run package under `dist/` has double-click launchers for every system.
 
 The server prints its address and a fingerprint. You need both in the next step.
 
@@ -116,6 +118,18 @@ python3 arm_demo.py send --url https://NAME.local:8443 --ca ~/.robot_guard/ca.cr
 
 This sends the quintic trajectory from `robot_arm/` at about 50 Hz. Use **Show device key** for the robot and **Issue token** for the sender. To drive real servos, put your code in `on_move` and `on_stop` of `Receiver`, and set `limits`, `v_max` and `q0` to match the robot.
 
+## Defense: block and record attackers
+
+The **Defense** page watches for abnormal access to your own server — wrong passwords, forged (CSRF) requests, DNS rebinding, wrong program tokens, and tries to reach server files. After enough tries from one source address it **blocks that address** and keeps a record of what it did and when, so you can act on it.
+
+![Defense page](results/defense.png)
+
+- You can also block or unblock an address by hand (admin access).
+- **Firewall block list** exports ready-to-run `netsh` (Windows) and `iptables` (Linux) commands so you can block the source at the OS firewall and keep the evidence for a report to your ISP or CERT.
+- Your own computer is never blocked, and a successful sign-in clears an address, so you cannot lock yourself out.
+
+**What it deliberately does not do.** It never scans, reaches into, or controls anyone else's computer. "Hacking back" or forcibly controlling an attacker's PC — even framed as white-hat counter-tracing — is itself unauthorized access and is illegal in Korea (Information and Communications Network Act) and most countries. Real finance and AI security teams block, isolate and report; they do not counter-attack. This tool follows that: defense and lawful attribution only.
+
 ## Security self-test (performance weighting)
 
 `audit.py` is a defensive detection benchmark: it fires known **abnormal and unauthorized access attempts** at your own server and scores how well the design blocks and logs them. It does not break in — every probe is something the server is meant to refuse, and the tool records whether it was refused.
@@ -193,7 +207,7 @@ Ownership relies on your honesty. On a school or work network, get the administr
 ## Tests
 
 ```
-python3 tests.py      # 66 checks on this computer only; includes a real SSH server if sshd is installed
+python3 tests.py      # 77 checks on this computer only; includes a real SSH server if sshd is installed
 ```
 
 The interface was tested in Chromium at iPad Pro 11 size, with a stand-in for Face ID. **Not tested yet:** the Swift app (including iPad host mode) has only been checked for syntax and bracket balance, because building it needs Apple's tools, which are not available here. A real iPad, a home Wi-Fi scan and a real robot are also untested.

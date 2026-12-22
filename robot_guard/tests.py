@@ -407,12 +407,45 @@ check('Edits and cuts in the log show', ok and not edited and not cut and st.rea
 now[0] += 601
 check('Locks after 10 idle minutes and clears the scan', req('/api/state')[0] == 401 and app.seen == [])
 req('/api/login', {'password': PW})
+
+# ---------- 8. Defense: block and record attackers ----------
+tnow = [1000]
+W = server.Watch(lambda: tnow[0], lambda *a: None, threshold=3, ban=100)
+check('Loopback is never blocked', not (W.offense('127.0.0.1', 'password') or W.blocked('127.0.0.1')))
+for _ in range(3):
+    W.offense('198.51.100.7', 'password')
+check('Auto-blocks a source after the threshold', W.blocked('198.51.100.7'))
+tnow[0] += 101
+check('An auto-block expires after its window', not W.blocked('198.51.100.7'))
+W.offense('198.51.100.8', 'csrf')
+W.clear('198.51.100.8')
+check('A good sign-in clears an address', not any(r['ip'] == '198.51.100.8' for r in W.dossier()))
+W.block('203.0.113.4')
+check('Manual block holds and exports', W.blocked('203.0.113.4') and '203.0.113.4' in W.export())
+try:
+    W.block('127.0.0.1'); loop_ok = False
+except server.Err:
+    loop_ok = True
+check('Refuses to block this computer', loop_ok)
+# Live API, from the logged-in session.
+check('Blocking an address needs admin', req('/api/block', {'ip': '203.0.113.9'})[0] == 403)
+req('/api/admin', {'password': PW})
+check('Rejects a bad address', req('/api/block', {'ip': 'not-an-ip'})[0] == 400)
+sc, body, _ = req('/api/block', {'ip': '203.0.113.9'})
+src = {r['ip']: r for r in body.get('defense', {}).get('sources', [])}
+check('A blocked address shows in the dossier', sc == 200 and src.get('203.0.113.9', {}).get('blocked'))
+fwtext = req('/api/defense/export', {})[1].get('firewall', '')
+check('Firewall export lists the address', all(x in fwtext for x in ('203.0.113.9', 'netsh', 'iptables')))
+src2 = {r['ip']: r for r in req('/api/unblock', {'ip': '203.0.113.9'})[1].get('defense', {}).get('sources', [])}
+check('Unblock clears the dossier flag', not src2.get('203.0.113.9', {}).get('blocked'))
+req('/api/admin', {'on': False})
+
 old = jar[0]
 req('/api/logout', {})
 jar[0] = old
 check('A logged-out cookie no longer works', req('/api/state')[0] == 401)
 
-# ---------- 8. Security self-test (an adversary scores the live server; brute-force locks last) ----------
+# ---------- 9. Security self-test (an adversary scores the live server; brute-force locks last) ----------
 import audit  # noqa: E402
 rep = audit.run_audit(BASE, os.path.join(D, 'ca.crt'), password=PW)
 check('Self-test blocks every abnormal access attempt and scores 100', rep['failures'] == [] and rep['score'] == 100,

@@ -153,3 +153,11 @@ table.fleet td.bad, table.fleet .bad { color: var(--red-l); }
 .bar-track { height: 8px; border-radius: 999px; background: var(--rail); overflow: hidden; }
 .bar-fill { height: 100%; background: var(--folder); }
 .bar-fill.good { background: var(--green-l); } .bar-fill.bad { background: var(--red-l); }
+
+/* defense */
+.blockrow { display: flex; gap: 10px; }
+.blockrow input { flex: 1; }
+.head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+button.small { width: auto; padding: 6px 12px; font-size: 14px; margin: 0; }
+.text pre.wrap { white-space: pre-wrap; word-break: break-all; }
+table.fleet code { font-size: 13px; }
