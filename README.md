@@ -14,7 +14,7 @@ https://seo2060.github.io/spatial-camera-map/
 
 ## Robot Guard (`robot_guard/`)
 
-A private server and iPad app that find the robot hardware on your own Wi-Fi, check approved devices for weak spots, and let you write and run programs on them. Face ID or a password unlocks it, and privacy mode is on from the start. Setup and limits: [`robot_guard/README.md`](robot_guard/README.md).
+A private server and iPad app that manage the computers and devices on your own Wi-Fi: discover and approve them, watch their status, run one command across the fleet, and program individual hosts (robot arms included). Face ID or a password unlocks it, and privacy mode is on from the start. Setup and limits: [`robot_guard/README.md`](robot_guard/README.md).
 
 ## 인지 파이프라인
 
