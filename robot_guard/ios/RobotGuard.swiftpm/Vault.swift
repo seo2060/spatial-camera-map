@@ -43,6 +43,38 @@ enum Vault {
         save("key", nil)
     }
 
+    // MARK: - Host mode password (salt + slow SHA-256 hash, device-only Keychain)
+
+    static var hostAuth: Data? {
+        get { load("hostauth") }
+        set { save("hostauth", newValue) }
+    }
+
+    static func setHostPassword(_ pw: String) {
+        let salt = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+        hostAuth = salt + slowHash(pw, salt)
+    }
+
+    static func clearHostPassword() { hostAuth = nil }
+
+    static func verifyHost(_ pw: String) -> Bool {
+        guard let d = hostAuth, d.count == 48 else { return false }
+        return constantEqual(slowHash(pw, Data(d.prefix(16))), Data(d.suffix(32)))
+    }
+
+    private static func slowHash(_ pw: String, _ salt: Data) -> Data {
+        var d = salt + Data(pw.utf8)
+        for _ in 0..<100_000 { d = Data(SHA256.hash(data: d)) }
+        return d
+    }
+
+    private static func constantEqual(_ a: Data, _ b: Data) -> Bool {
+        guard a.count == b.count else { return false }
+        var r: UInt8 = 0
+        for i in 0..<a.count { r |= a[a.startIndex + i] ^ b[b.startIndex + i] }
+        return r == 0
+    }
+
     /// Creates a new key and returns the public half (DER, base64).
     static func newKey() throws -> String {
         guard SecureEnclave.isAvailable else { throw VaultError.message("This device has no Secure Enclave.") }

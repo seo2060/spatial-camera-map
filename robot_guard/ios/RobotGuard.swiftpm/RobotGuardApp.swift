@@ -4,6 +4,8 @@ import SwiftUI
 struct RobotGuardApp: App {
     @Environment(\.scenePhase) private var phase
     @State private var server = Vault.server
+    @State private var hosting = false
+    @StateObject private var lan = LanServer()
 
     var body: some Scene {
         WindowGroup {
@@ -14,8 +16,10 @@ struct RobotGuardApp: App {
                         self.server = nil
                     }
                     .id(server)
+                } else if hosting {
+                    HostView(lan: lan) { hosting = false }
                 } else {
-                    Connect { new in
+                    Connect(host: { hosting = true }) { new in
                         Vault.server = new
                         server = new
                     }
@@ -24,6 +28,10 @@ struct RobotGuardApp: App {
                 if phase != .active { Cover() }
             }
             .preferredColorScheme(.dark)
+            // Host mode is foreground-only: stop serving the moment the app leaves the screen.
+            .onChange(of: phase) { _, now in
+                if now != .active { lan.stop() }
+            }
         }
     }
 }
@@ -39,6 +47,7 @@ struct Cover: View {
 
 /// First run: choose the server and compare its certificate fingerprint with the server's screen.
 struct Connect: View {
+    var host: () -> Void = {}
     let done: (Server) -> Void
     @State private var address = ""
     @State private var found: Server?
@@ -72,6 +81,11 @@ struct Connect: View {
                 } header: {
                     Text("Compare with the server's screen")
                 }
+            }
+            Section {
+                Button("Host from this iPad instead") { host() }
+            } footer: {
+                Text("No computer server yet? This iPad can serve a page to other devices on this Wi-Fi while the app is open. It cannot scan the network or control other computers.")
             }
         }
     }

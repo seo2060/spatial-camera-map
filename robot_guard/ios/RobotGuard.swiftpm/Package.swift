@@ -22,7 +22,7 @@ let package = Package(
                 .portraitUpsideDown(.when(deviceFamilies: [.pad]))
             ],
             capabilities: [
-                .localNetwork(purposeString: "Connects to your own Robot Guard server on this Wi-Fi.", bonjourServiceTypes: []),
+                .localNetwork(purposeString: "Connects to your own Robot Guard server on this Wi-Fi, or hosts a page for other devices on it.", bonjourServiceTypes: []),
                 .faceID(purposeString: "Unlocks Robot Guard and turns on admin access.")
             ],
             additionalInfoPlistContentFilePath: "Info.plist"

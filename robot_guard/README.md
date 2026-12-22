@@ -64,6 +64,18 @@ First run of the app:
 2. Compare the fingerprint with the server's screen. The app then trusts only that certificate.
 3. Log in with the password, open **Access** and choose **Pair this iPad**. From then on Face ID unlocks it.
 
+### Host a page from the iPad (no computer server)
+
+If you have no always-on computer yet, the app can serve a small page to other devices on the same Wi-Fi. On the first screen choose **Host from this iPad instead**, set a host password, and turn **Host on this network** on. Other devices open `http://<your-ipad>:8080`, enter the password, and see a status page and a note you type on the iPad.
+
+An iPad cannot be the main server, and this mode is honest about it:
+
+- It runs **only while the app is open and the screen is awake**. iPadOS suspends the app in the background, so the page goes offline then; the app stops the listener on purpose to match.
+- It is **plain HTTP on your local network**, not the pinned HTTPS the computer server uses.
+- It **cannot scan the network or reach other computers by SSH**. Those need `server.py` on a computer. The hosted page says so plainly.
+
+For the full tool — discovery, risk checks, the fleet, remote programs — run `server.py` on a computer that stays on (a Raspberry Pi, a spare laptop, a Mac) and use the iPad as the console.
+
 ### Pick up where you left off
 
 The app reopens on the same page and device. Drafts are saved on your server as you type. A running program keeps going while the app is closed or locked, for up to 30 minutes, and its output is there when you return.
@@ -182,7 +194,7 @@ Ownership relies on your honesty. On a school or work network, get the administr
 python3 tests.py      # 66 checks on this computer only; includes a real SSH server if sshd is installed
 ```
 
-The interface was tested in Chromium at iPad Pro 11 size, with a stand-in for Face ID. **Not tested yet:** the Swift app has only been checked for syntax, because building it needs Apple's tools. A real iPad, a home Wi-Fi scan and a real robot are also untested.
+The interface was tested in Chromium at iPad Pro 11 size, with a stand-in for Face ID. **Not tested yet:** the Swift app (including iPad host mode) has only been checked for syntax and bracket balance, because building it needs Apple's tools, which are not available here. A real iPad, a home Wi-Fi scan and a real robot are also untested.
 
 ## Files
 
@@ -196,5 +208,5 @@ The interface was tested in Chromium at iPad Pro 11 size, with a stand-in for Fa
 | `link.py`, `arm_demo.py` | Signed robot commands and an example |
 | `audit.py` | Security self-test that scores the design |
 | `web/` | Interface shown in the app and in Safari |
-| `ios/RobotGuard.swiftpm` | Native iPad app |
+| `ios/RobotGuard.swiftpm` | Native iPad app (console, and iPad host mode in `Host.swift`) |
 | `oui.json` | MAC prefixes by vendor, from the public IEEE list through [oui-data](https://github.com/silverwind/oui-data) 2.1.85 (BSD-2-Clause) |
